@@ -1,12 +1,23 @@
 import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
-const DEFAULT_TEMPLATE = `【{team}队施工日报】{date}
+const DB_VERSION = 2;
+const OLD_DEFAULT_TEMPLATE = `【{team}队施工日报】{date}
 一、人工：{labor}
 二、机具：{machinery}
 三、工程量：{work}
 四、累计：{cumulative}`;
-const TYPE_ORDER = ['C', 'B', 'Hb', 'Lp', 'Vb'];
+const DEFAULT_TEMPLATE = `每日施工日报
+日期：{date}  队伍（{team}）：
+一、人工
+{labor}
+二、机具
+{machinery}
+三、工程量
+{work}
+四、明日计划
+{plan}`;
+const TYPE_ORDER = ['C', 'B', 'H', 'Hb', 'LP', 'Lp', 'V', 'Vb'];
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -75,7 +86,7 @@ function showLoading(on) {
 
 function emptyDb() {
   return {
-    version: 1,
+    version: DB_VERSION,
     settings: { team: '606', template: DEFAULT_TEMPLATE },
     areas: [],
     records: [],
@@ -83,19 +94,58 @@ function emptyDb() {
   };
 }
 
+function migrateDb(d) {
+  const base = emptyDb();
+  const srcVersion = Number(d.version) || 1;
+  const settings = Object.assign({}, base.settings, d.settings || {});
+  const tpl = String(settings.template || '').trim();
+  if (!tpl || tpl === OLD_DEFAULT_TEMPLATE.trim()) settings.template = DEFAULT_TEMPLATE;
+
+  const areas = Array.isArray(d.areas) ? d.areas : [];
+  const areaMap = new Map(areas.map(a => [a.id, a]));
+  const validCodesByArea = new Map(areas.map(a => [a.id, new Set((a.items || []).map(it => it.code))]));
+
+  const migrateWork = w => {
+    const area = areaMap.get(String(w.areaId || ''));
+    const raw = Array.isArray(w.codes) ? w.codes.filter(c => typeof c === 'string') : [];
+    let codes;
+    if (srcVersion < 2) {
+      // v1 里“选中编号”代表该 BOM 项全部完成；v2 改为按件计数，迁移时展开为对应件数。
+      codes = [];
+      const valid = validCodesByArea.get(w.areaId) || null;
+      for (const code of new Set(raw)) {
+        if (valid && !valid.has(code)) continue;
+        const it = area ? (area.items || []).find(x => x.code === code) : null;
+        const qty = it ? Math.max(1, Math.round(Number(it.qty) || 1)) : 1;
+        for (let k = 0; k < qty; k++) codes.push(code);
+      }
+    } else {
+      const valid = validCodesByArea.get(w.areaId) || null;
+      codes = valid ? raw.filter(c => valid.has(c)) : raw;
+    }
+    return { areaId: String(w.areaId || ''), desc: String(w.desc || ''), codes };
+  };
+
+  const migrateRecord = rec => ({
+    ...rec,
+    plan: typeof rec.plan === 'string' ? rec.plan : '',
+    works: (Array.isArray(rec.works) ? rec.works : []).map(migrateWork)
+  });
+
+  const records = (Array.isArray(d.records) ? d.records : []).map(migrateRecord);
+  const drafts = {};
+  const srcDrafts = (d.drafts && typeof d.drafts === 'object') ? d.drafts : {};
+  for (const date of Object.keys(srcDrafts)) {
+    drafts[date] = migrateRecord(srcDrafts[date]);
+  }
+  return { version: DB_VERSION, settings, areas, records, drafts };
+}
+
 function loadDb() {
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (!raw) return emptyDb();
-    const d = JSON.parse(raw);
-    const base = emptyDb();
-    return {
-      version: 1,
-      settings: Object.assign(base.settings, d.settings || {}),
-      areas: Array.isArray(d.areas) ? d.areas : [],
-      records: Array.isArray(d.records) ? d.records : [],
-      drafts: (d.drafts && typeof d.drafts === 'object') ? d.drafts : {}
-    };
+    return migrateDb(JSON.parse(raw));
   } catch (e) {
     return emptyDb();
   }
@@ -149,6 +199,15 @@ function compareCodes(a, b) {
   return codeNum(a) - codeNum(b);
 }
 
+function codeCounts(codes) {
+  const m = new Map();
+  for (const c of codes || []) {
+    if (typeof c !== 'string') continue;
+    m.set(c, (m.get(c) || 0) + 1);
+  }
+  return m;
+}
+
 function formatCodeGroups(codes) {
   const sorted = [...new Set(codes)].sort(compareCodes);
   const groups = [];
@@ -195,7 +254,7 @@ function inferAreaFromFull(full) {
 /* ================= 累计进度 ================= */
 
 function computeInstalledMap(excludeRecordId) {
-  const map = new Map(); // areaId -> Map(code -> date)
+  const map = new Map(); // areaId -> Map(code -> { count, date })
   const recs = [...db.records].sort((a, b) =>
     String(a.date).localeCompare(String(b.date)) ||
     String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
@@ -205,14 +264,18 @@ function computeInstalledMap(excludeRecordId) {
     for (const w of rec.works || []) {
       const area = areaById(w.areaId);
       if (!area) continue;
-      let codes = map.get(area.id);
-      if (!codes) {
-        codes = new Map();
-        map.set(area.id, codes);
+      let areaMap = map.get(area.id);
+      if (!areaMap) {
+        areaMap = new Map();
+        map.set(area.id, areaMap);
       }
       const valid = new Set((area.items || []).map(it => it.code));
-      for (const code of w.codes || []) {
-        if (valid.has(code) && !codes.has(code)) codes.set(code, rec.date);
+      for (const [code, n] of codeCounts(w.codes)) {
+        if (!valid.has(code)) continue;
+        const cur = areaMap.get(code) || { count: 0, date: rec.date };
+        cur.count += n;
+        if (!cur.date) cur.date = rec.date;
+        areaMap.set(code, cur);
       }
     }
   }
@@ -221,35 +284,36 @@ function computeInstalledMap(excludeRecordId) {
 
 function progressForArea(area, baseMap, extraCodes = []) {
   const base = baseMap ? baseMap.get(area.id) : null;
-  const installed = new Set();
-  const valid = new Set((area.items || []).map(it => it.code));
-  for (const code of valid) {
-    if (base && base.has(code)) installed.add(code);
-  }
-  for (const code of extraCodes) {
-    if (valid.has(code)) installed.add(code);
-  }
+  const extra = extraCodes instanceof Map ? extraCodes : codeCounts(extraCodes);
+  const installed = new Map(); // code -> 完成件数（不超过 BOM 数量）
   let doneQty = 0;
   let doneWeight = 0;
   let totalQty = 0;
   let totalWeight = 0;
+  let doneCodes = 0;
   for (const it of area.items || []) {
     const qty = Number(it.qty) || 0;
     const wt = Number(it.total) || 0;
+    const baseCount = base && base.get(it.code) ? Number(base.get(it.code).count) || 0 : 0;
+    const done = Math.min(qty, baseCount + (extra.get(it.code) || 0));
+    installed.set(it.code, done);
     totalQty += qty;
     totalWeight += wt;
-    if (installed.has(it.code)) {
-      doneQty += qty;
+    doneQty += done;
+    if (qty > 0 && done >= qty) {
+      doneCodes += 1;
       doneWeight += wt;
+    } else if (qty > 0) {
+      doneWeight += wt * (done / qty);
     }
   }
   return {
     installed,
-    doneCodes: installed.size,
+    doneCodes,
     totalCodes: (area.items || []).length,
     doneQty,
     totalQty,
-    doneWeight,
+    doneWeight: round2(doneWeight),
     totalWeight
   };
 }
@@ -258,60 +322,80 @@ function progressForArea(area, baseMap, extraCodes = []) {
 
 function blankLabor() {
   return {
-    main: { cn: 0, pk: 0, otPeople: 0, otHours: 0 },
-    rig: { cn: 0, pk: 0, otPeople: 0, otHours: 0 }
+    main: { cn: 0, pk: 0, ag: 0, otPeople: 0, otHours: 0 },
+    rig: { cn: 0, pk: 0, ag: 0, otPeople: 0, otHours: 0 }
   };
 }
 
 function normalizeLabor(l) {
   const b = blankLabor();
   for (const g of ['main', 'rig']) {
-    for (const k of ['cn', 'pk', 'otPeople', 'otHours']) {
+    for (const k of ['cn', 'pk', 'ag', 'otPeople', 'otHours']) {
       b[g][k] = num(l && l[g] ? l[g][k] : 0);
     }
   }
   return b;
 }
 
+function laborGroupPeople(g) {
+  return num(g.cn) + num(g.pk) + num(g.ag);
+}
+
+function laborGroupOvertimePeople(g) {
+  return Math.min(num(g.otPeople), laborGroupPeople(g));
+}
+
 function laborTotals(l) {
   const L = normalizeLabor(l);
   const cn = L.main.cn + L.rig.cn;
   const pk = L.main.pk + L.rig.pk;
-  const ot = L.main.otPeople * L.main.otHours + L.rig.otPeople * L.rig.otHours;
-  const people = cn + pk;
-  return { cn, pk, people, ot, workHours: people * 8 + ot };
+  const ag = L.main.ag + L.rig.ag;
+  const ot = laborGroupOvertimePeople(L.main) * L.main.otHours +
+    laborGroupOvertimePeople(L.rig) * L.rig.otHours;
+  const people = cn + pk + ag;
+  return { cn, pk, ag, people, ot, workHours: people * 8 + ot };
+}
+
+function laborGroupLine(label, g) {
+  const people = laborGroupPeople(g);
+  if (people <= 0) return '';
+  const parts = [];
+  if (num(g.cn) > 0) parts.push(`中方${fmtNum(g.cn)}人`);
+  if (num(g.pk) > 0) parts.push(`巴工${fmtNum(g.pk)}人`);
+  if (num(g.ag) > 0) parts.push(`阿工${fmtNum(g.ag)}人`);
+  let s = `${label}${parts.join('、')}`;
+  const otPeople = laborGroupOvertimePeople(g);
+  const otHours = num(g.otHours);
+  if (otPeople > 0 && otHours > 0) {
+    s += otPeople >= people
+      ? `（全员加班${fmtNum(otHours)}小时）`
+      : `（加班${fmtNum(otPeople)}人×${fmtNum(otHours)}小时）`;
+  }
+  return s;
 }
 
 function laborText(l) {
   const L = normalizeLabor(l);
-  const cn = L.main.cn + L.rig.cn;
-  const pk = L.main.pk + L.rig.pk;
-  if (cn + pk === 0) return '无。';
-  let s = `中方${fmtNum(cn)}人（主体${fmtNum(L.main.cn)}+起重${fmtNum(L.rig.cn)}），巴工${fmtNum(pk)}人（主体${fmtNum(L.main.pk)}+起重${fmtNum(L.rig.pk)}）。`;
-  const parts = [];
-  if (L.main.otPeople > 0 && L.main.otHours > 0) {
-    parts.push(`主体${fmtNum(L.main.otPeople)}人×${fmtNum(L.main.otHours)}h`);
-  }
-  if (L.rig.otPeople > 0 && L.rig.otHours > 0) {
-    parts.push(`起重${fmtNum(L.rig.otPeople)}人×${fmtNum(L.rig.otHours)}h`);
-  }
-  const totalOt = L.main.otPeople * L.main.otHours + L.rig.otPeople * L.rig.otHours;
-  if (parts.length) s += `加班：${parts.join('，')}，合计${fmtNum(totalOt)}人·时。`;
-  else s += '加班：无。';
-  return s;
+  const lines = [];
+  const mainLine = laborGroupLine('', L.main);
+  if (mainLine) lines.push(mainLine);
+  const rigLine = laborGroupLine('起重：', L.rig);
+  if (rigLine) lines.push(rigLine);
+  return lines.length ? lines.join('\n') : '无。';
 }
 
 function machineryText(list) {
   const parts = (list || [])
     .filter(m => m && String(m.name || '').trim() && num(m.qty) > 0)
     .map(m => `${String(m.name).trim()}${fmtNum(m.qty)}${m.unit || '辆'}`);
-  return parts.length ? parts.join('、') + '。' : '无。';
+  return parts.length ? parts.join('，') : '无。';
 }
 
 function recordToForm(rec) {
   const base = {
     date: rec.date,
     team: rec.team || db.settings.team,
+    plan: rec.plan || '',
     labor: normalizeLabor(rec.labor),
     machines: (rec.machines || []).map(m => ({
       name: m && m.name ? String(m.name) : '',
@@ -320,10 +404,7 @@ function recordToForm(rec) {
     })),
     works: (rec.works || []).map(w => {
       const area = areaById(w.areaId);
-      const valid = area ? new Set((area.items || []).map(it => it.code)) : null;
-      const codes = valid
-        ? [...new Set(w.codes || [])].filter(c => valid.has(c))
-        : [];
+      const codes = area ? selectedEntries(area, w.codes || []).flatMap(e => Array(e.count).fill(e.it.code)) : [];
       return { areaId: w.areaId || '', desc: w.desc || '', codes };
     })
   };
@@ -334,6 +415,7 @@ function cloneForm(f) {
   return {
     date: f.date,
     team: f.team,
+    plan: f.plan || '',
     labor: {
       main: { ...f.labor.main },
       rig: { ...f.labor.rig }
@@ -358,10 +440,76 @@ function newForm(date) {
   return {
     date,
     team: db.settings.team || '',
+    plan: '',
     labor: blankLabor(),
     machines: [],
     works: areaId ? [{ areaId, desc: '', codes: [] }] : []
   };
+}
+
+function selectedEntries(area, codes) {
+  const counts = codeCounts(codes);
+  const entries = [];
+  for (const it of area.items || []) {
+    const qty = Math.max(0, Math.round(Number(it.qty) || 0));
+    const count = Math.min(qty, counts.get(it.code) || 0);
+    if (count > 0) entries.push({ it, count });
+  }
+  return entries;
+}
+
+function remainingForCode(area, code, baseMap) {
+  const it = (area.items || []).find(x => x.code === code);
+  if (!it) return 0;
+  const qty = Math.max(0, Math.round(Number(it.qty) || 0));
+  const areaMap = baseMap ? baseMap.get(area.id) : null;
+  const rec = areaMap ? areaMap.get(code) : null;
+  const prior = rec ? Number(rec.count) || 0 : 0;
+  return Math.max(0, qty - prior);
+}
+
+function entryQty(entries) {
+  return entries.reduce((s, e) => s + e.count, 0);
+}
+
+function entryWeight(entries) {
+  let wt = 0;
+  for (const { it, count } of entries) {
+    const qty = Number(it.qty) || 0;
+    const total = Number(it.total) || 0;
+    wt += qty > 0 ? total * Math.min(1, count / qty) : 0;
+  }
+  return round2(wt);
+}
+
+function codeNumberText(code) {
+  const i = code.lastIndexOf('-');
+  return i >= 0 ? code.slice(i + 1) : code;
+}
+
+function reportGroupLines(area, entries) {
+  const groups = new Map();
+  for (const e of entries) {
+    const t = codeType(e.it.code);
+    if (!groups.has(t)) groups.set(t, []);
+    groups.get(t).push(e);
+  }
+  const types = [...groups.keys()].sort((a, b) => typeRank(a) - typeRank(b) || a.localeCompare(b));
+  return types.map(t => {
+    const list = groups.get(t).sort((a, b) => codeNum(a.it.code) - codeNum(b.it.code));
+    let base = '';
+    for (const { it } of list) {
+      const full = String(it.full || '').trim();
+      const code = String(it.code || '');
+      if (full && full.length > code.length && full.toLowerCase().endsWith(code.toLowerCase())) {
+        base = full.slice(0, full.length - code.length) + t + '-';
+        break;
+      }
+    }
+    const prefix = base || `${t}-`;
+    const nums = list.map(({ it, count }) => `${codeNumberText(it.code)}${count > 1 ? 'x' + fmtNum(count) : ''}`).join('/');
+    return `${prefix}${nums}`;
+  });
 }
 
 function buildReportText(rec) {
@@ -369,37 +517,37 @@ function buildReportText(rec) {
   const team = String(rec.team || db.settings.team || '').trim();
   const labor = laborText(rec.labor);
   const machinery = machineryText(rec.machines);
-  const workParts = [];
+  const workBlocks = [];
   const areaExtras = new Map();
+  let workNo = 0;
 
   for (const w of rec.works || []) {
     const area = areaById(w.areaId);
     if (!area) continue;
-    const validSet = new Set((area.items || []).map(it => it.code));
-    const codes = [...new Set(w.codes || [])].filter(c => validSet.has(c)).sort(compareCodes);
+    const entries = selectedEntries(area, w.codes || []);
     const desc = String(w.desc || '').trim();
-    if (codes.length) {
-      const prev = areaExtras.get(area.id) || new Set();
-      for (const c of codes) prev.add(c);
+    if (!entries.length && !desc) continue;
+    workNo += 1;
+    const blockLines = [`${workNo}：${area.name}`];
+    if (entries.length) {
+      const prev = areaExtras.get(area.id) || new Map();
+      for (const { it, count } of entries) {
+        prev.set(it.code, (prev.get(it.code) || 0) + count);
+      }
       areaExtras.set(area.id, prev);
-      const items = codes.map(c => (area.items || []).find(it => it.code === c)).filter(Boolean);
-      const qty = items.reduce((s, it) => s + (Number(it.qty) || 0), 0);
-      const wt = items.reduce((s, it) => s + (Number(it.total) || 0), 0);
-      let seg = `${area.name} 完成${codes.length}个组装件（${formatCodeGroups(codes)}），折合${fmtNum(qty)}件、${fmtWeight(wt)}t`;
-      if (desc) seg += `，${desc}`;
-      workParts.push(seg);
-    } else if (desc) {
-      workParts.push(`${area.name} ${desc}`);
+      blockLines.push(...reportGroupLines(area, entries));
     }
+    if (desc) blockLines.push(desc);
+    workBlocks.push(blockLines.join('\n'));
   }
 
-  const work = workParts.length ? workParts.join('；') + '。' : '无。';
+  const work = workBlocks.length ? workBlocks.join('\n\n') : '无。';
 
   const cumParts = [];
-  for (const [areaId, codeSet] of areaExtras) {
+  for (const [areaId, codeMap] of areaExtras) {
     const area = areaById(areaId);
     if (!area) continue;
-    const p = progressForArea(area, base, [...codeSet]);
+    const p = progressForArea(area, base, codeMap);
     cumParts.push(
       `${shortAreaName(area.name)} 累计完成 ${p.doneCodes}/${p.totalCodes} 个编号（${pctText(p.doneCodes, p.totalCodes)}%）、` +
       `${fmtNum(p.doneQty)}/${fmtNum(p.totalQty)} 件（${pctText(p.doneQty, p.totalQty)}%）、` +
@@ -415,9 +563,10 @@ function buildReportText(rec) {
     labor,
     machinery,
     work,
+    plan: String(rec.plan || '').trim() || '暂无。',
     cumulative
   };
-  return template.replace(/\{(team|date|labor|machinery|work|cumulative)\}/g, (_, k) => map[k] ?? '');
+  return template.replace(/\{(team|date|labor|machinery|work|plan|cumulative)\}/g, (_, k) => map[k] ?? '');
 }
 
 /* ================= 今日表单 ================= */
@@ -496,6 +645,8 @@ function refreshTodayUI() {
 
   $('#reportDate').value = f.date;
   $('#teamInput').value = f.team || '';
+  const planInput = $('#planInput');
+  if (planInput) planInput.value = f.plan || '';
 
   $$('[data-labor]').forEach(inp => {
     const [g, k] = inp.dataset.labor.split('.');
@@ -513,7 +664,8 @@ function updateLaborSummary() {
   const el = $('#laborSummary');
   if (!el || !state.form) return;
   const t = laborTotals(state.form.labor);
-  el.textContent = `合计 ${fmtNum(t.people)} 人 · 加班 ${fmtNum(t.ot)} 人·时（按8h计约 ${fmtNum(t.workHours)} 工时）`;
+  el.textContent = `合计 ${fmtNum(t.people)} 人（中方${fmtNum(t.cn)} / 巴工${fmtNum(t.pk)} / 阿工${fmtNum(t.ag)}） · ` +
+    `加班 ${fmtNum(t.ot)} 人·时（按8h计约 ${fmtNum(t.workHours)} 工时）`;
 }
 
 function renderMachineList() {
@@ -554,7 +706,7 @@ function addMachine(name = '', qty = 0) {
 function chipsHTML(w, i, area) {
   if (!area) return '<div class="block-hint">请选择区域</div>';
   if (!area.items || !area.items.length) return '<div class="block-hint">该区域清单为空</div>';
-  const selected = new Set(w.codes);
+  const selectedCounts = codeCounts(w.codes);
   const instMap = state.baseInstalled ? state.baseInstalled.get(area.id) : null;
   const groups = new Map();
   for (const it of area.items) {
@@ -569,13 +721,26 @@ function chipsHTML(w, i, area) {
       <div class="chip-type">${esc(t)} <span>· ${list.length}</span></div>
       <div class="chip-row">
         ${list.map(it => {
-          const on = selected.has(it.code);
-          const instDate = instMap ? instMap.get(it.code) : null;
+          const sel = selectedCounts.get(it.code) || 0;
+          const prior = instMap && instMap.get(it.code) ? Number(instMap.get(it.code).count) || 0 : 0;
+          const qty = Math.max(0, Math.round(Number(it.qty) || 0));
+          const remain = Math.max(0, qty - prior);
+          const on = sel > 0;
           const cls = ['chip'];
           if (on) cls.push('on');
-          if (instDate) cls.push('installed');
-          const title = `${it.code}｜${it.spec || ''}｜${it.qty}件｜${fmtWeight(it.total)}kg${instDate ? '｜已于 ' + instDate + ' 完成' : ''}`;
-          return `<button type="button" class="${cls.join(' ')}" data-code="${esc(it.code)}" data-idx="${i}" data-spec="${esc(String(it.spec || '').toLowerCase())}" title="${esc(title)}">${esc(it.code)}</button>`;
+          if (prior > 0 || remain <= 0) cls.push('installed');
+          if (remain <= 0) cls.push('done');
+          if (on && sel >= remain) cls.push('full');
+          const title = `${it.code}｜${it.spec || ''}｜图量${qty}件｜${fmtWeight(it.total)}kg` +
+            (prior > 0 ? `｜此前已完成${prior}件` : '') +
+            (remain <= 0 ? '｜已全部完成' : `｜剩余可填${remain}件`);
+          const badge = on ? `<span class="chip-cnt">×${fmtNum(sel)}</span>` : '';
+          const minus = on
+            ? `<button type="button" class="chip-minus" data-minus="${esc(it.code)}" data-idx="${i}" aria-label="减少 ${esc(it.code)}">−</button>`
+            : '';
+          return `<span class="chip-wrap">
+            <button type="button" class="${cls.join(' ')}" data-code="${esc(it.code)}" data-idx="${i}" data-spec="${esc(String(it.spec || '').toLowerCase())}" title="${esc(title)}">${esc(it.code)}${badge}</button>${minus}
+          </span>`;
         }).join('')}
       </div>
     </div>`;
@@ -593,19 +758,19 @@ function workBlockHTML(w, i) {
       <button type="button" class="icon-btn" data-wdel="${i}" aria-label="删除区域块">×</button>
     </div>
     <div class="work-desc-row">
-      <input type="text" class="w-desc" value="${esc(w.desc)}" placeholder="${area ? '完成内容说明（选填，如：剩余部分完成）' : '请先选择区域'}">
+      <input type="text" class="w-desc" value="${esc(w.desc)}" placeholder="${area ? '本区域状态说明（选填，如：已安装完）' : '请先选择区域'}">
     </div>
     <details class="code-picker">
       <summary>
-        <span>选择 / 输入编号 <span class="selected-badge" data-count>已选 ${w.codes.length} 个</span></span>
+        <span>选择 / 输入编号 <span class="selected-badge" data-count>已选 ${w.codes.length} 件</span></span>
       </summary>
       <input type="text" class="w-search" placeholder="搜索编号或规格，如 B-3 / HN400">
       <div class="bulk-row">
-        <textarea class="w-bulk" rows="1" placeholder="批量输入：C-14/15/20；B-3/4/44"></textarea>
+        <textarea class="w-bulk" rows="1" placeholder="批量输入：C-14/15x2；B-3x3/4；或粘贴 WP-...-C-8/13"></textarea>
         <button type="button" class="btn" data-bulk="${i}">解析</button>
       </div>
       <div class="chips" data-chips="${i}">${chipsHTML(w, i, area)}</div>
-      <div class="block-hint">橙色圆点 = 其他日期已完成（累计只计一次）。再次选择已完成的编号请确认是否重复。</div>
+      <div class="block-hint">点编号 = 加 1 件，连点同一编号可累计多件；点「−」减少。可填上限 = 图纸数量 − 此前已完成；橙色圆点 = 此前已做过。</div>
     </details>
     <div class="work-summary" data-wsummary="${i}"></div>
   </div>`;
@@ -634,23 +799,29 @@ function updateWorkMeta(i) {
   if (!blockEl) return;
   const area = areaById(w.areaId);
   const countEl = blockEl.querySelector('[data-count]');
-  if (countEl) countEl.textContent = `已选 ${w.codes.length} 个`;
+  if (countEl) countEl.textContent = `已选 ${w.codes.length} 件`;
   const sumEl = blockEl.querySelector(`[data-wsummary="${i}"]`);
   if (!sumEl) return;
   if (!area) {
     sumEl.textContent = '请选择区域';
     return;
   }
-  const validSet = new Set((area.items || []).map(it => it.code));
-  const codes = w.codes.filter(c => validSet.has(c));
-  const items = codes.map(c => (area.items || []).find(it => it.code === c)).filter(Boolean);
-  const qty = items.reduce((s, it) => s + (Number(it.qty) || 0), 0);
-  const wt = items.reduce((s, it) => s + (Number(it.total) || 0), 0);
-  let html = `已选 <b>${codes.length}</b> 个编号，折合 <b>${fmtNum(qty)}</b> 件、<b>${fmtWeight(wt)} t</b>`;
+  const entries = selectedEntries(area, w.codes);
+  const qty = entryQty(entries);
+  const wt = entryWeight(entries);
+  let html = `已选 <b>${fmtNum(qty)}</b> 件（<b>${entries.length}</b> 个编号），折合 <b>${fmtWeight(wt)} t</b>`;
   const instMap = state.baseInstalled ? state.baseInstalled.get(area.id) : null;
   if (instMap) {
-    const dup = codes.filter(c => instMap.has(c));
-    if (dup.length) html += ` <span class="warn">· 其中 ${dup.length} 个在其他日期已完成</span>`;
+    let over = 0;
+    let doneBefore = 0;
+    for (const { it, count } of entries) {
+      const rec = instMap.get(it.code);
+      const prior = rec ? Number(rec.count) || 0 : 0;
+      if (prior > 0) doneBefore += 1;
+      if (prior + count > (Number(it.qty) || 0)) over += 1;
+    }
+    if (doneBefore) html += ` <span class="warn">· 其中 ${doneBefore} 个编号此前已做过</span>`;
+    if (over) html += ` <span class="warn">· ${over} 个编号超出图纸数量，将按图纸数量封顶</span>`;
   }
   sumEl.innerHTML = html;
 }
@@ -673,6 +844,8 @@ function applyChipFilter(i) {
   blockEl.querySelectorAll('.chip').forEach(ch => {
     const hay = `${ch.dataset.code || ''} ${ch.dataset.spec || ''}`.toLowerCase();
     ch.style.display = !q || hay.includes(q) ? '' : 'none';
+    const wrap = ch.closest('.chip-wrap');
+    if (wrap) wrap.style.display = ch.style.display;
   });
   blockEl.querySelectorAll('.chip-group').forEach(group => {
     const any = Array.from(group.querySelectorAll('.chip')).some(ch => ch.style.display !== 'none');
@@ -681,16 +854,16 @@ function applyChipFilter(i) {
 }
 
 function parseBulkCodes(text, area) {
-  const added = [];
+  const wanted = new Map();
   const unknown = [];
   const map = new Map((area.items || []).map(it => [it.code.toLowerCase(), it.code]));
-  const tokens = String(text || '').split(/[，,;；\s]+/).filter(Boolean);
+  const tokens = String(text || '').split(/[，,;；、\s]+/).filter(Boolean);
   let prefix = null;
 
-  const tryAdd = (candidate, raw) => {
+  const tryAdd = (candidate, mult, raw) => {
     const hit = map.get(candidate.toLowerCase());
     if (hit) {
-      if (!added.includes(hit)) added.push(hit);
+      wanted.set(hit, (wanted.get(hit) || 0) + mult);
     } else {
       unknown.push(raw || candidate);
     }
@@ -699,20 +872,32 @@ function parseBulkCodes(text, area) {
   for (const tok of tokens) {
     const parts = tok.split('/');
     for (let pi = 0; pi < parts.length; pi++) {
-      const part = parts[pi].trim();
+      let part = parts[pi].trim();
       if (!part) continue;
+      let mult = 1;
+      const mm = part.match(/^(.+?)\s*[xX×*]\s*(\d+)$/);
+      if (mm) {
+        part = mm[1].trim();
+        mult = Math.max(1, parseInt(mm[2], 10) || 1);
+      }
       const m = part.match(/^([A-Za-z]+)-?(\d+)$/);
       if (m) {
         prefix = m[1];
-        tryAdd(`${prefix}-${m[2]}`, part);
+        tryAdd(`${prefix}-${m[2]}`, mult, part);
       } else if (/^\d+$/.test(part) && prefix) {
-        tryAdd(`${prefix}-${part}`, `${prefix}-${part}`);
+        tryAdd(`${prefix}-${part}`, mult, `${prefix}-${part}`);
       } else {
-        unknown.push(part);
+        const mEnd = part.match(/([A-Za-z]+)-?(\d+)$/);
+        if (mEnd) {
+          prefix = mEnd[1];
+          tryAdd(`${prefix}-${mEnd[2]}`, mult, part);
+        } else {
+          unknown.push(part);
+        }
       }
     }
   }
-  return { added, unknown: unknown.slice(0, 8), unknownCount: unknown.length };
+  return { wanted, unknown: unknown.slice(0, 8), unknownCount: unknown.length };
 }
 
 function addWorkBlock() {
@@ -720,7 +905,9 @@ function addWorkBlock() {
     toast('请先在「数据」页导入图纸 PDF');
     return;
   }
-  const areaId = defaultAreaId() || db.areas[0].id;
+  const used = new Set((state.form.works || []).map(w => w.areaId));
+  const unused = db.areas.find(a => !used.has(a.id));
+  const areaId = unused ? unused.id : (defaultAreaId() || db.areas[0].id);
   state.form.works.push({ areaId, desc: '', codes: [] });
   renderWorkList();
   scheduleDraft();
@@ -738,8 +925,8 @@ function formToRecord() {
   for (const w of f.works) {
     const area = areaById(w.areaId);
     if (!area) continue;
-    const valid = new Set((area.items || []).map(it => it.code));
-    const codes = [...new Set((w.codes || []).filter(c => valid.has(c)))];
+    const entries = selectedEntries(area, w.codes || []);
+    const codes = entries.flatMap(e => Array(e.count).fill(e.it.code));
     const desc = String(w.desc || '').trim();
     if (!codes.length && !desc) continue;
     works.push({ areaId: w.areaId, desc, codes });
@@ -748,6 +935,7 @@ function formToRecord() {
     id: existing ? existing.id : uid('rec'),
     date: f.date,
     team: String(f.team || db.settings.team || '').trim(),
+    plan: String(f.plan || '').trim(),
     labor: normalizeLabor(f.labor),
     machines: f.machines
       .filter(m => m && String(m.name || '').trim() && num(m.qty) > 0)
@@ -858,7 +1046,7 @@ function weeklyStats() {
     String(a.date).localeCompare(String(b.date)) ||
     String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
   );
-  const installed = new Map();
+  const installed = new Map(); // areaId -> Map(code -> 累计完成件数)
   let newCodes = 0;
   let newQty = 0;
   let newWeight = 0;
@@ -871,19 +1059,18 @@ function weeklyStats() {
     for (const w of rec.works || []) {
       const area = areaById(w.areaId);
       if (!area) continue;
-      let set = installed.get(area.id);
-      if (!set) { set = new Set(); installed.set(area.id, set); }
-      const valid = new Set((area.items || []).map(it => it.code));
-      for (const code of w.codes || []) {
-        if (!valid.has(code) || set.has(code)) continue;
-        set.add(code);
+      let codeMap = installed.get(area.id);
+      if (!codeMap) { codeMap = new Map(); installed.set(area.id, codeMap); }
+      for (const { it, count } of selectedEntries(area, w.codes || [])) {
+        const prev = codeMap.get(it.code) || 0;
+        const qty = Number(it.qty) || 0;
+        const accepted = Math.min(count, Math.max(0, qty - prev));
+        if (accepted <= 0) continue;
+        codeMap.set(it.code, prev + accepted);
         if (inWeek) {
-          const it = (area.items || []).find(x => x.code === code);
-          newCodes += 1;
-          if (it) {
-            newQty += Number(it.qty) || 0;
-            newWeight += Number(it.total) || 0;
-          }
+          if (prev === 0) newCodes += 1;
+          newQty += accepted;
+          newWeight += qty > 0 ? (Number(it.total) || 0) * accepted / qty : 0;
         }
       }
     }
@@ -894,7 +1081,7 @@ function weeklyStats() {
       otHours += t.ot;
     }
   }
-  return { start, end, recordCount, newCodes, newQty, newWeight, peopleDays, otHours };
+  return { start, end, recordCount, newCodes, newQty, newWeight: round2(newWeight), peopleDays, otHours };
 }
 
 function recordBrief(rec) {
@@ -902,13 +1089,11 @@ function recordBrief(rec) {
   for (const w of rec.works || []) {
     const area = areaById(w.areaId);
     if (!area) continue;
-    const valid = new Set((area.items || []).map(it => it.code));
-    const codes = [...new Set(w.codes || [])].filter(c => valid.has(c));
-    if (codes.length) {
-      const items = codes.map(c => (area.items || []).find(it => it.code === c)).filter(Boolean);
-      const qty = items.reduce((s, it) => s + (Number(it.qty) || 0), 0);
-      const wt = items.reduce((s, it) => s + (Number(it.total) || 0), 0);
-      let seg = `${shortAreaName(area.name)} ${codes.length}个编号 · ${fmtNum(qty)}件 · ${fmtWeight(wt)}t`;
+    const entries = selectedEntries(area, w.codes || []);
+    if (entries.length) {
+      const qty = entryQty(entries);
+      const wt = entryWeight(entries);
+      let seg = `${shortAreaName(area.name)} ${entries.length}个编号 · ${fmtNum(qty)}件 · ${fmtWeight(wt)}t`;
       if (w.desc) seg += ` · ${w.desc}`;
       parts.push(seg);
     } else if (w.desc) {
@@ -977,8 +1162,12 @@ function renderProgress() {
 
   for (const { area, p } of areaStats) {
     const valid = (area.items || []).map(it => it.code);
-    const doneCodes = valid.filter(c => p.installed.has(c)).sort(compareCodes);
-    const remainCodes = valid.filter(c => !p.installed.has(c)).sort(compareCodes);
+    const qtyByCode = new Map((area.items || []).map(it => [it.code, Math.max(0, Math.round(Number(it.qty) || 0))]));
+    const doneCodes = valid.filter(c => {
+      const qty = qtyByCode.get(c) || 0;
+      return qty > 0 && (p.installed.get(c) || 0) >= qty;
+    }).sort(compareCodes);
+    const remainCodes = valid.filter(c => !doneCodes.includes(c)).sort(compareCodes);
     html += `
       <div class="card area-card">
         <h3>${esc(area.name)} <small>${esc(area.drawingNo || '')}</small></h3>
@@ -1000,7 +1189,11 @@ function renderProgress() {
         </details>
         <details class="fold">
           <summary>未完成编号（${remainCodes.length}）</summary>
-          <div class="code-tags">${remainCodes.length ? remainCodes.map(c => `<span class="code-tag">${esc(c)}</span>`).join('') : '<span class="hint">全部完成</span>'}</div>
+          <div class="code-tags">${remainCodes.length ? remainCodes.map(c => {
+            const done = p.installed.get(c) || 0;
+            const qty = qtyByCode.get(c) || 0;
+            return `<span class="code-tag">${esc(c)}${done > 0 ? ` (${fmtNum(done)}/${fmtNum(qty)})` : ''}</span>`;
+          }).join('') : '<span class="hint">全部完成</span>'}</div>
         </details>
       </div>
     `;
@@ -1286,14 +1479,7 @@ async function handleImportFile(file) {
       throw new Error('文件格式不正确，不是本应用的备份');
     }
     if (!confirm('导入备份会覆盖当前手机里的全部数据，确定继续？')) return;
-    const base = emptyDb();
-    db = {
-      version: 1,
-      settings: Object.assign(base.settings, data.settings || {}),
-      areas: data.areas,
-      records: data.records,
-      drafts: {}
-    };
+    db = migrateDb(data);
     saveDb();
     state.pending = null;
     state.editingId = null;
@@ -1394,12 +1580,36 @@ function bindEvents() {
     scheduleDraft();
   });
 
+  $('#planInput').addEventListener('input', e => {
+    if (!state.form) return;
+    state.form.plan = e.target.value;
+    scheduleDraft();
+  });
+
   // 人工输入
   $('#view-today').addEventListener('input', e => {
     const inp = e.target.closest('[data-labor]');
     if (!inp || !state.form) return;
     const [g, k] = inp.dataset.labor.split('.');
     state.form.labor[g][k] = num(inp.value);
+    updateLaborSummary();
+    scheduleDraft();
+  });
+  $('#view-today').addEventListener('click', e => {
+    const btn = e.target.closest('[data-ot-all]');
+    if (!btn || !state.form) return;
+    const g = btn.dataset.otAll;
+    if (!state.form.labor[g]) return;
+    const L = state.form.labor[g];
+    const people = laborGroupPeople(L);
+    if (people <= 0) {
+      toast('请先填写该组人数');
+      return;
+    }
+    L.otPeople = people;
+    if (!num(L.otHours)) L.otHours = 1;
+    $$(`[data-labor="${g}.otPeople"]`).forEach(inp => { inp.value = L.otPeople; });
+    $$(`[data-labor="${g}.otHours"]`).forEach(inp => { inp.value = L.otHours; });
     updateLaborSummary();
     scheduleDraft();
   });
@@ -1462,15 +1672,37 @@ function bindEvents() {
   });
   workList.addEventListener('click', e => {
     if (!state.form) return;
+    const minus = e.target.closest('.chip-minus');
+    if (minus) {
+      const idx = Number(minus.dataset.idx);
+      const code = minus.dataset.minus;
+      const w = state.form.works[idx];
+      if (!w) return;
+      const pos = w.codes.lastIndexOf(code);
+      if (pos >= 0) w.codes.splice(pos, 1);
+      renderChipsFor(idx);
+      scheduleDraft();
+      return;
+    }
     const chip = e.target.closest('.chip');
     if (chip) {
       const idx = Number(chip.dataset.idx);
       const code = chip.dataset.code;
       const w = state.form.works[idx];
       if (!w) return;
-      const pos = w.codes.indexOf(code);
-      if (pos >= 0) w.codes.splice(pos, 1);
-      else w.codes.push(code);
+      const area = areaById(w.areaId);
+      if (!area) return;
+      const cur = w.codes.filter(c => c === code).length;
+      const maxTotal = remainingForCode(area, code, state.baseInstalled);
+      if (maxTotal <= 0) {
+        toast(`${code} 此前已完成，累计数量已达到图纸数量`);
+        return;
+      }
+      if (cur >= maxTotal) {
+        toast(`${code} 今日最多可填 ${maxTotal} 件（已选 ${cur} 件，可点「−」减少）`);
+        return;
+      }
+      w.codes.push(code);
       renderChipsFor(idx);
       scheduleDraft();
       return;
@@ -1485,16 +1717,27 @@ function bindEvents() {
       if (!area) { toast('请先选择区域'); return; }
       const textArea = blockEl.querySelector('.w-bulk');
       const res = parseBulkCodes(textArea ? textArea.value : '', area);
-      let addedCount = 0;
-      for (const code of res.added) {
-        if (!w.codes.includes(code)) { w.codes.push(code); addedCount += 1; }
+      let addedPieces = 0;
+      let addedCodes = 0;
+      let cappedPieces = 0;
+      for (const [code, want] of res.wanted) {
+        const cur = w.codes.filter(c => c === code).length;
+        const maxTotal = remainingForCode(area, code, state.baseInstalled);
+        const add = Math.max(0, Math.min(want, maxTotal - cur));
+        for (let k = 0; k < add; k++) w.codes.push(code);
+        addedPieces += add;
+        if (add > 0) addedCodes += 1;
+        cappedPieces += want - add;
       }
       if (textArea) textArea.value = '';
       renderChipsFor(idx);
       scheduleDraft();
-      if (addedCount === 0 && res.unknownCount === 0) toast('这些编号已经在清单里选中了');
-      else if (res.unknownCount > 0) toast(`已添加 ${addedCount} 个；未识别 ${res.unknownCount} 个：${res.unknown.join('、')}`);
-      else toast(`已添加 ${addedCount} 个编号`);
+      const msgs = [];
+      if (addedPieces > 0) msgs.push(`已添加 ${addedPieces} 件（${addedCodes} 个编号）`);
+      else if (!res.unknownCount && !cappedPieces) msgs.push('没有可添加的编号');
+      if (cappedPieces > 0) msgs.push(`${cappedPieces} 件超出剩余可填数量，已忽略`);
+      if (res.unknownCount > 0) msgs.push(`未识别 ${res.unknownCount} 个：${res.unknown.join('、')}`);
+      toast(msgs.join('；') || '没有可添加的编号');
       return;
     }
     const delBtn = e.target.closest('[data-wdel]');

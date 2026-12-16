@@ -172,7 +172,17 @@ select {
   padding: 9px;
   background: #fafcfb;
 }
-.labor-title { font-size: 12.5px; font-weight: 700; color: var(--brand); margin-bottom: 6px; }
+.labor-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12.5px; font-weight: 700; color: var(--brand); margin-bottom: 6px; }
+.ot-all {
+  border: 1px solid #b9d8cf;
+  background: #fff;
+  color: var(--brand);
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+}
 .mini-field {
   display: flex;
   align-items: center;
@@ -275,12 +285,13 @@ select {
 .bulk-row textarea { min-height: 40px; height: 40px; padding: 8px 9px; font-size: 14px; }
 .bulk-row .btn { min-height: 40px; padding: 6px 10px; font-size: 12.5px; }
 .w-search { margin-top: 8px; min-height: 36px; padding: 6px 9px; font-size: 14px; }
-.chips { margin-top: 8px; max-height: 260px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.chips { margin-top: 0; padding: 8px 8px 4px; max-height: 264px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .chip-group { margin-top: 8px; }
 .chip-group:first-child { margin-top: 0; }
 .chip-type { font-size: 11.5px; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
 .chip-type span { font-weight: 400; }
-.chip-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 11px 6px; }
+.chip-wrap { position: relative; display: inline-flex; align-items: center; }
 .chip {
   position: relative;
   border: 1px solid #cfdcd7;
@@ -296,6 +307,27 @@ select {
 }
 .chip:active { transform: scale(0.97); }
 .chip.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+.chip.done:not(.on) { background: #f4f7f6; color: #9aa9a4; border-color: #dbe5e1; }
+.chip.full { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55); }
+.chip-cnt { font-size: 10.5px; font-weight: 700; margin-left: 3px; }
+.chip-minus {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--brand);
+  border-radius: 50%;
+  background: #fff;
+  color: var(--brand);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 .chip.installed { border-style: dashed; }
 .chip.installed::after {
   content: "";

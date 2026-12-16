@@ -53,12 +53,15 @@
         <div class="card-head"><h2>人工</h2></div>
         <div class="labor-grid">
           <div class="labor-block">
-            <div class="labor-title">主体</div>
+            <div class="labor-title">主体 <button type="button" class="ot-all" data-ot-all="main">加班全员</button></div>
             <div class="mini-field">
               <label>中方 <input type="number" inputmode="numeric" min="0" step="1" data-labor="main.cn" placeholder="0"></label><em>人</em>
             </div>
             <div class="mini-field">
               <label>巴工 <input type="number" inputmode="numeric" min="0" step="1" data-labor="main.pk" placeholder="0"></label><em>人</em>
+            </div>
+            <div class="mini-field">
+              <label>阿工 <input type="number" inputmode="numeric" min="0" step="1" data-labor="main.ag" placeholder="0"></label><em>人</em>
             </div>
             <div class="mini-field ot-field">
               <label>加班 <input type="number" inputmode="numeric" min="0" step="1" data-labor="main.otPeople" placeholder="0"></label><em>人 ×</em>
@@ -66,12 +69,15 @@
             </div>
           </div>
           <div class="labor-block">
-            <div class="labor-title">起重</div>
+            <div class="labor-title">起重 <button type="button" class="ot-all" data-ot-all="rig">加班全员</button></div>
             <div class="mini-field">
               <label>中方 <input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.cn" placeholder="0"></label><em>人</em>
             </div>
             <div class="mini-field">
               <label>巴工 <input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.pk" placeholder="0"></label><em>人</em>
+            </div>
+            <div class="mini-field">
+              <label>阿工 <input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.ag" placeholder="0"></label><em>人</em>
             </div>
             <div class="mini-field ot-field">
               <label>加班 <input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.otPeople" placeholder="0"></label><em>人 ×</em>
@@ -114,6 +120,11 @@
           <button type="button" class="btn small" id="addWorkBtn">＋ 区域</button>
         </div>
         <div id="workList"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>明日计划</h2></div>
+        <textarea id="planInput" rows="3" placeholder="如：旁枝小支架2个；M2段5、6、7榀横梁及斜撑安装"></textarea>
       </div>
 
       <div class="bottom-action">
@@ -179,7 +190,7 @@
         <label class="field"><span>日报模板</span>
           <textarea id="settingsTemplate" rows="8" spellcheck="false"></textarea>
         </label>
-        <p class="hint">可用占位符：<code>{team}</code> 队伍、<code>{date}</code> 日期、<code>{labor}</code> 人工、<code>{machinery}</code> 机具、<code>{work}</code> 工程量、<code>{cumulative}</code> 累计。</p>
+        <p class="hint">可用占位符：<code>{team}</code> 队伍、<code>{date}</code> 日期、<code>{labor}</code> 人工、<code>{machinery}</code> 机具、<code>{work}</code> 工程量、<code>{plan}</code> 明日计划（可选）、<code>{cumulative}</code> 累计（可选）。</p>
         <div class="btn-row">
           <button type="button" class="btn primary" id="saveSettingsBtn">保存设置</button>
           <button type="button" class="btn" id="resetTemplateBtn">恢复默认模板</button>
@@ -192,10 +203,10 @@
           <li><b>安装到桌面：</b>用 Safari 打开本页 → 点底部「分享」→「添加到主屏幕」。之后点桌面图标即可全屏打开。</li>
           <li><b>离线：</b>第一次打开后自动缓存；在没有网络时也能正常使用。手机没网不影响数据保存。</li>
           <li><b>新图纸：</b>到「数据」→「导入图纸 PDF」，核对区域名称后保存。以后每个新图号、新区域都按同样方式导入。</li>
-          <li><b>每日填报：</b>「今日」→ 填人工、机具、选择完成编号（可批量输入如 <code>C-14/15/20</code>）→「保存并生成日报」→ 复制或分享到微信群。</li>
+          <li><b>每日填报：</b>「今日」→ 填人工（中方/巴工/阿工）、机具 → 点编号加 1 件，连点可累计多件（也可批量输入 <code>B-33x3</code> 或 <code>C-14/15x2</code>）→ 填明日计划 →「保存并生成日报」→ 复制或分享到微信群。</li>
           <li><b>备份：</b>换手机、清理 Safari 数据前，在「数据」页导出备份文件保存好。</li>
         </ol>
-        <p class="hint">版本 v1.0 · 纯本地离线应用，不会上传任何现场数据。</p>
+        <p class="hint">版本 v1.1 · 纯本地离线应用，不会上传任何现场数据。</p>
       </div>
     </section>
   </main>
