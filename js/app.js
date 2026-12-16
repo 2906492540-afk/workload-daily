@@ -2,6 +2,8 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 3;
+const APP_VERSION = 'v1.3.0';
+const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const OLD_DEFAULT_TEMPLATE = `【{team}队施工日报】{date}
 一、人工：{labor}
 二、机具：{machinery}
@@ -263,8 +265,9 @@ function migrateDb(d) {
       areaStatus: Object.assign({}, rec.areaStatus && typeof rec.areaStatus === 'object' ? rec.areaStatus : {}),
       works: (Array.isArray(rec.works) ? rec.works : []).map(migrateWork)
     };
-    delete out.labor;
-    delete out.machines;
+    // v1.2 兼容镜像字段：如果回退到旧版，旧版仍能读取人工与机具
+    out.labor = legacyLaborFromManpower(out.manpower);
+    out.machines = legacyMachinesFromMachinery(out.machinery);
     return out;
   };
 
@@ -281,7 +284,15 @@ function loadDb() {
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (!raw) return emptyDb();
-    return migrateDb(JSON.parse(raw));
+    const parsed = JSON.parse(raw);
+    const srcVersion = Number(parsed && (parsed.schemaVersion != null ? parsed.schemaVersion : (parsed.version != null ? parsed.version : 1)));
+    if (srcVersion < 3) {
+      // 升级前自动留存一份旧版原始数据，作为无法动弹时的兜底
+      try {
+        if (!localStorage.getItem(PRE_V3_BACKUP_KEY)) localStorage.setItem(PRE_V3_BACKUP_KEY, raw);
+      } catch (e) { /* 存储空间不足时忽略，不阻塞启动 */ }
+    }
+    return migrateDb(parsed);
   } catch (e) {
     return emptyDb();
   }
@@ -557,6 +568,30 @@ function normalizeMachinery(list) {
     unit: String((m && m.unit) || '辆').trim() || '辆',
     hours: num(m && m.hours)
   })).filter(m => m.name || m.count > 0);
+}
+
+/* ---------- 旧版 v1.2 兼容字段（版本回退用） ---------- */
+
+function legacyLaborFromManpower(m) {
+  const M = normalizeManpower(m || {});
+  const by = name => (M.trades || []).reduce((s, t) => s + (t.name === name ? num(t.count) : 0), 0);
+  const total = Math.max(M.amTotal, M.pmTotal);
+  const mainPk = by('巴工');
+  const mainAg = by('阿工');
+  const rigPeople = by('起重') + by('司机');
+  let mainCn = by('中方');
+  const known = mainCn + mainPk + mainAg + rigPeople;
+  if (total > known) mainCn += total - known; // 总人数多于工种明细时，差额计入主体中方，旧版仍能看到总人数
+  return {
+    main: { cn: mainCn, pk: mainPk, ag: mainAg, otPeople: M.otPersons, otHours: M.otHours },
+    rig: { cn: rigPeople, pk: 0, ag: 0, otPeople: 0, otHours: 0 }
+  };
+}
+
+function legacyMachinesFromMachinery(list) {
+  return (Array.isArray(list) ? list : [])
+    .filter(m => m && String(m.name || '').trim() && num(m.count) > 0)
+    .map(m => ({ name: String(m.name).trim(), qty: num(m.count), unit: m.unit || '辆' }));
 }
 
 function machineryText(list) {
@@ -872,6 +907,8 @@ function savingDraftNow() {
   if (!state.form) return;
   if (!state.dirty) return;
   const f = cloneForm(state.form);
+  f.labor = legacyLaborFromManpower(f.manpower);
+  f.machines = legacyMachinesFromMachinery(f.machinery);
   f.updatedAt = Date.now();
   db.drafts[f.date] = f;
   saveDb();
@@ -1528,6 +1565,9 @@ function formToRecord() {
     if (id && ['installing', 'pending_inspection', 'accepted'].includes(st)) areaStatus[id] = st;
   }
   const mp = normalizeManpower(f.manpower, db.settings.trades);
+  const machinery = (f.machinery || [])
+    .filter(m => m && String(m.name || '').trim() && num(m.count) > 0)
+    .map(m => ({ name: String(m.name).trim(), count: num(m.count), unit: m.unit || '辆', hours: num(m.hours) }));
   return {
     id: existing ? existing.id : uid('rec'),
     date: f.date,
@@ -1540,9 +1580,10 @@ function formToRecord() {
       otHours: mp.otHours,
       trades: mp.trades.filter(x => x.count > 0)
     },
-    machinery: (f.machinery || [])
-      .filter(m => m && String(m.name || '').trim() && num(m.count) > 0)
-      .map(m => ({ name: String(m.name).trim(), count: num(m.count), unit: m.unit || '辆', hours: num(m.hours) })),
+    machinery,
+    // v1.2 兼容镜像字段：回退旧版后旧版仍可读取
+    labor: legacyLaborFromManpower(mp),
+    machines: legacyMachinesFromMachinery(machinery),
     tasks,
     areaStatus,
     works,
@@ -2133,6 +2174,8 @@ function clearAllData() {
 function syncSettingsUI() {
   const teamInput = $('#settingsTeam');
   const tplInput = $('#settingsTemplate');
+  const verEl = $('#appVersionText');
+  if (verEl) verEl.textContent = APP_VERSION;
   if (teamInput) teamInput.value = db.settings.team || '';
   if (tplInput) tplInput.value = db.settings.template || DEFAULT_TEMPLATE;
   const trades = $('#settingsTrades');
@@ -2224,6 +2267,76 @@ function saveConfig() {
   syncSettingsUI();
   refreshTodayUI();
   toast('配置已保存');
+}
+
+/* ================= 版本与回退 ================= */
+
+// 生成 v1.2 旧版可直接导入的备份数据（回退旧版时使用）
+function buildLegacyBackupData() {
+  return {
+    app: 'workload-daily',
+    version: 2,
+    schemaVersion: 2,
+    exportedAt: new Date().toISOString(),
+    settings: { team: db.settings.team, template: V12_DEFAULT_TEMPLATE },
+    areas: db.areas,
+    records: db.records.map(rec => ({
+      id: rec.id,
+      date: rec.date,
+      team: rec.team,
+      plan: rec.plan || '',
+      labor: legacyLaborFromManpower(rec.manpower || legacyLaborToManpower(rec.labor)),
+      machines: legacyMachinesFromMachinery(rec.machinery ||
+        (rec.machines || []).map(m => ({ name: m && m.name, count: m && m.qty, unit: m && m.unit }))),
+      works: rec.works || [],
+      createdAt: rec.createdAt,
+      updatedAt: rec.updatedAt
+    })),
+    drafts: {}
+  };
+}
+
+async function exportLegacyBackup() {
+  const status = $('#versionStatus');
+  const data = buildLegacyBackupData();
+  const json = JSON.stringify(data, null, 2);
+  const name = `施工日报回退备份-v1.2兼容-${isoDate().replace(/-/g, '')}.json`;
+  try {
+    const file = new File([json], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: name });
+      if (status) status.textContent = '旧版兼容备份已通过系统分享保存。';
+      return;
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+  }
+  try {
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    if (status) status.textContent = '已下载旧版兼容备份：' + name;
+  } catch (e) {
+    if (status) status.textContent = '导出失败：' + (e && e.message ? e.message : e);
+  }
+}
+
+async function checkForUpdate() {
+  const status = $('#versionStatus');
+  if (status) status.textContent = '正在检查更新…';
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && reg.update) await reg.update();
+    }
+  } catch (e) { /* 忽略，继续刷新 */ }
+  if (status) status.textContent = '正在刷新到最新版本…';
+  setTimeout(() => window.location.reload(), 800);
 }
 
 /* ================= 视图切换 ================= */
@@ -2675,6 +2788,10 @@ function bindEvents() {
     renderTaskCatalogEditor(DEFAULT_TASK_CATALOG);
     toast('已恢复默认类型库，请点「保存配置」');
   });
+  const checkUpdateBtn = $('#checkUpdateBtn');
+  if (checkUpdateBtn) checkUpdateBtn.addEventListener('click', checkForUpdate);
+  const exportLegacyBtn = $('#exportLegacyBtn');
+  if (exportLegacyBtn) exportLegacyBtn.addEventListener('click', exportLegacyBackup);
   const ttWrap = $('#taskTypeSettings');
   if (ttWrap) ttWrap.addEventListener('click', e => {
     const del = e.target.closest('[data-tt-del]');
