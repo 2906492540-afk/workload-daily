@@ -106,6 +106,7 @@ input, select, textarea {
   outline: none;
   min-height: 40px;
   width: 100%;
+  max-width: 100%;
   -webkit-appearance: none;
   appearance: none;
 }
@@ -151,6 +152,8 @@ select {
 .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
 .btn.primary:active { background: var(--brand-2); }
 .btn.small { padding: 6px 10px; min-height: 34px; font-size: 12.5px; font-weight: 600; }
+.btn.mini { padding: 5px 9px; min-height: 32px; font-size: 12px; font-weight: 600; border-radius: 8px; white-space: nowrap; flex: none; }
+.btn[disabled] { opacity: 0.4; pointer-events: none; }
 .btn.big { width: 100%; min-height: 48px; font-size: 16px; border-radius: 14px; }
 .btn.danger { color: var(--danger); border-color: #ecc7c1; background: var(--danger-soft); }
 .btn.ghost { background: transparent; }
@@ -163,49 +166,72 @@ select {
   padding-top: 2px;
 }
 .btn-row .btn[disabled] { opacity: 0.5; }
+.card-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 
 /* ---------- Labor ---------- */
-.labor-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.labor-grid { display: flex; flex-direction: column; gap: 10px; }
 .labor-block {
   border: 1px solid var(--line);
   border-radius: 12px;
-  padding: 9px;
+  padding: 11px 12px 12px;
   background: #fafcfb;
+  min-width: 0;
 }
-.labor-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12.5px; font-weight: 700; color: var(--brand); margin-bottom: 6px; }
+.labor-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; font-weight: 700; color: var(--brand); margin-bottom: 8px; }
 .ot-all {
-  border: 1px solid #b9d8cf;
-  background: #fff;
-  color: var(--brand);
+  border: 1px solid transparent;
+  background: var(--brand-soft);
+  color: var(--brand-2);
   border-radius: 999px;
-  padding: 3px 8px;
-  font-size: 10.5px;
-  font-weight: 600;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 700;
   line-height: 1.2;
 }
-.mini-field {
+.ot-all:active { background: #cfe8e0; }
+.labor-people { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.labor-ot {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.num-field {
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin-top: 5px;
-  font-size: 12px;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12.5px;
   color: var(--muted);
   white-space: nowrap;
 }
-.mini-field label { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
-.mini-field input {
+.num-label { flex: none; }
+.num-box { display: flex; align-items: center; gap: 3px; flex: 1; min-width: 0; }
+.num-box input {
   width: 100%;
   min-width: 0;
-  min-height: 34px;
-  padding: 5px 6px;
+  min-height: 36px;
+  padding: 5px 4px;
   font-size: 16px;
   text-align: center;
-  border-radius: 8px;
+  border-radius: 9px;
 }
-.mini-field em { font-style: normal; font-size: 11.5px; flex: none; }
-.ot-field input:first-of-type { flex: 0 0 46px; }
-.ot-field input:last-of-type { flex: 0 0 46px; }
-.ot-field label { flex: 0 0 auto; }
+.num-box em { font-style: normal; font-size: 12px; flex: none; }
+.labor-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--brand-soft);
+  color: var(--brand-2);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.labor-summary b { font-weight: 700; }
 
 /* ---------- Machines ---------- */
 .machine-row {
@@ -248,7 +274,7 @@ select {
 }
 .work-block:first-child { margin-top: 0; }
 .work-head { display: flex; gap: 8px; align-items: center; }
-.work-head select { flex: 1; min-height: 40px; font-size: 15px; font-weight: 600; }
+.work-head select { flex: 1; min-width: 0; min-height: 40px; font-size: 15px; font-weight: 600; }
 .work-desc-row { margin-top: 8px; }
 .work-desc-row input { min-height: 38px; font-size: 15px; }
 .code-picker { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 8px; }
@@ -347,7 +373,15 @@ select {
 
 /* ---------- Output ---------- */
 .output-card { border: 1px solid #b9d8cf; background: linear-gradient(180deg, #f6fcf9 0%, #fff 55%); }
-.output-card textarea { font-size: 14.5px; background: #fff; min-height: 180px; }
+.output-card textarea {
+  font-size: 14.5px;
+  line-height: 1.75;
+  letter-spacing: 0.15px;
+  font-variant-numeric: tabular-nums;
+  background: #fff;
+  min-height: 240px;
+  overflow-y: auto;
+}
 
 /* ---------- Pending PDF preview ---------- */
 .pending { margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 12px; }
@@ -513,6 +547,10 @@ details[open] > summary.summary-line { margin-bottom: 8px; }
 }
 .tab.active { color: var(--brand); font-weight: 700; }
 
+/* 输入时隐藏底部悬浮层，避免被 iOS 键盘工具条遮挡 */
+body.keyboard-open .tabbar,
+body.keyboard-open .bottom-action { display: none; }
+
 /* ---------- Toast / loading ---------- */
 .toast {
   position: fixed;
@@ -546,6 +584,8 @@ details[open] > summary.summary-line { margin-bottom: 8px; }
 .loading[hidden] { display: none; }
 
 @media (max-width: 360px) {
-  .labor-grid { grid-template-columns: 1fr; }
+  .labor-people { gap: 5px; }
+  .num-field { gap: 3px; font-size: 12px; }
+  .num-box { gap: 2px; }
   .machine-row { grid-template-columns: 1fr 56px 62px 34px; }
 }

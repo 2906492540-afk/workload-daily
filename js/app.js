@@ -7,7 +7,7 @@ const OLD_DEFAULT_TEMPLATE = `【{team}队施工日报】{date}
 二、机具：{machinery}
 三、工程量：{work}
 四、累计：{cumulative}`;
-const DEFAULT_TEMPLATE = `每日施工日报
+const V11_DEFAULT_TEMPLATE = `每日施工日报
 日期：{date}  队伍（{team}）：
 一、人工
 {labor}
@@ -15,6 +15,20 @@ const DEFAULT_TEMPLATE = `每日施工日报
 {machinery}
 三、工程量
 {work}
+四、明日计划
+{plan}`;
+const DEFAULT_TEMPLATE = `每日施工日报
+日期：{date}　队伍（{team}）：
+
+一、人工
+{labor}
+
+二、机具
+{machinery}
+
+三、工程量
+{work}
+
 四、明日计划
 {plan}`;
 const TYPE_ORDER = ['C', 'B', 'H', 'Hb', 'LP', 'Lp', 'V', 'Vb'];
@@ -99,7 +113,9 @@ function migrateDb(d) {
   const srcVersion = Number(d.version) || 1;
   const settings = Object.assign({}, base.settings, d.settings || {});
   const tpl = String(settings.template || '').trim();
-  if (!tpl || tpl === OLD_DEFAULT_TEMPLATE.trim()) settings.template = DEFAULT_TEMPLATE;
+  if (!tpl || tpl === OLD_DEFAULT_TEMPLATE.trim() || tpl === V11_DEFAULT_TEMPLATE.trim()) {
+    settings.template = DEFAULT_TEMPLATE;
+  }
 
   const areas = Array.isArray(d.areas) ? d.areas : [];
   const areaMap = new Map(areas.map(a => [a.id, a]));
@@ -377,7 +393,7 @@ function laborGroupLine(label, g) {
 function laborText(l) {
   const L = normalizeLabor(l);
   const lines = [];
-  const mainLine = laborGroupLine('', L.main);
+  const mainLine = laborGroupLine('主体：', L.main);
   if (mainLine) lines.push(mainLine);
   const rigLine = laborGroupLine('起重：', L.rig);
   if (rigLine) lines.push(rigLine);
@@ -528,16 +544,16 @@ function buildReportText(rec) {
     const desc = String(w.desc || '').trim();
     if (!entries.length && !desc) continue;
     workNo += 1;
-    const blockLines = [`${workNo}：${area.name}`];
+    const blockLines = [`${workNo}. ${area.name}`];
     if (entries.length) {
       const prev = areaExtras.get(area.id) || new Map();
       for (const { it, count } of entries) {
         prev.set(it.code, (prev.get(it.code) || 0) + count);
       }
       areaExtras.set(area.id, prev);
-      blockLines.push(...reportGroupLines(area, entries));
+      blockLines.push(...reportGroupLines(area, entries).map(line => `   ${line}`));
     }
-    if (desc) blockLines.push(desc);
+    if (desc) blockLines.push(`   说明：${desc}`);
     workBlocks.push(blockLines.join('\n'));
   }
 
@@ -576,12 +592,25 @@ function showOutput(text) {
   const wrap = $('#reportOutputWrap');
   wrap.hidden = false;
   $('#reportOutput').value = text;
+  fitReportEditor();
+  requestAnimationFrame(fitReportEditor);
 }
 
 function hideOutput() {
   state.lastOutput = '';
   $('#reportOutputWrap').hidden = true;
   $('#reportOutput').value = '';
+  $('#reportOutput').style.height = '';
+}
+
+function fitReportEditor() {
+  const wrap = $('#reportOutputWrap');
+  const ta = $('#reportOutput');
+  if (!wrap || !ta || wrap.hidden) return;
+  ta.style.height = 'auto';
+  const maxH = Math.round((window.innerHeight || 800) * 0.72);
+  const h = Math.min(Math.max(220, ta.scrollHeight + 6), maxH);
+  ta.style.height = `${h}px`;
 }
 
 function savingDraftNow() {
@@ -664,8 +693,11 @@ function updateLaborSummary() {
   const el = $('#laborSummary');
   if (!el || !state.form) return;
   const t = laborTotals(state.form.labor);
-  el.textContent = `合计 ${fmtNum(t.people)} 人（中方${fmtNum(t.cn)} / 巴工${fmtNum(t.pk)} / 阿工${fmtNum(t.ag)}） · ` +
-    `加班 ${fmtNum(t.ot)} 人·时（按8h计约 ${fmtNum(t.workHours)} 工时）`;
+  el.innerHTML =
+    `<span>合计 <b>${fmtNum(t.people)}</b> 人</span>` +
+    `<span>中方 ${fmtNum(t.cn)} · 巴工 ${fmtNum(t.pk)} · 阿工 ${fmtNum(t.ag)}</span>` +
+    `<span>加班 <b>${fmtNum(t.ot)}</b> 人·时</span>` +
+    `<span>按 8h/人 折合约 ${fmtNum(t.workHours)} 工时</span>`;
 }
 
 function renderMachineList() {
@@ -755,6 +787,7 @@ function workBlockHTML(w, i) {
   return `<div class="work-block" data-idx="${i}">
     <div class="work-head">
       <select class="w-area" aria-label="区域">${options}</select>
+      <button type="button" class="btn mini" data-wclear="${i}" ${w.codes.length ? '' : 'disabled'}>清空</button>
       <button type="button" class="icon-btn" data-wdel="${i}" aria-label="删除区域块">×</button>
     </div>
     <div class="work-desc-row">
@@ -800,6 +833,8 @@ function updateWorkMeta(i) {
   const area = areaById(w.areaId);
   const countEl = blockEl.querySelector('[data-count]');
   if (countEl) countEl.textContent = `已选 ${w.codes.length} 件`;
+  const clearBtn = blockEl.querySelector('[data-wclear]');
+  if (clearBtn) clearBtn.disabled = !w.codes.length;
   const sumEl = blockEl.querySelector(`[data-wsummary="${i}"]`);
   if (!sumEl) return;
   if (!area) {
@@ -824,6 +859,37 @@ function updateWorkMeta(i) {
     if (over) html += ` <span class="warn">· ${over} 个编号超出图纸数量，将按图纸数量封顶</span>`;
   }
   sumEl.innerHTML = html;
+}
+
+function clearLaborSection() {
+  if (!state.form) return;
+  state.form.labor = blankLabor();
+  $$('[data-labor]').forEach(inp => { inp.value = ''; });
+  updateLaborSummary();
+  scheduleDraft();
+  toast('已清空人工');
+}
+
+function clearMachineSection() {
+  if (!state.form) return;
+  if (!state.form.machines.length) { toast('机具已是空的'); return; }
+  state.form.machines = [];
+  renderMachineList();
+  scheduleDraft();
+  toast('已清空机具');
+}
+
+function clearAllWorkCodes() {
+  if (!state.form) return;
+  let count = 0;
+  for (const w of state.form.works) {
+    count += w.codes.length;
+    w.codes = [];
+  }
+  if (!count) { toast('当前没有选中的工程量'); return; }
+  renderWorkList();
+  scheduleDraft();
+  toast('已清空全部已选工程量');
 }
 
 function renderChipsFor(i) {
@@ -1586,12 +1652,23 @@ function bindEvents() {
     scheduleDraft();
   });
 
+  const reportOutput = $('#reportOutput');
+  if (reportOutput) reportOutput.addEventListener('input', fitReportEditor);
+  window.addEventListener('resize', fitReportEditor);
+
   // 人工输入
   $('#view-today').addEventListener('input', e => {
     const inp = e.target.closest('[data-labor]');
     if (!inp || !state.form) return;
     const [g, k] = inp.dataset.labor.split('.');
     state.form.labor[g][k] = num(inp.value);
+    const group = state.form.labor[g];
+    const people = laborGroupPeople(group);
+    if (num(group.otPeople) > people) {
+      group.otPeople = people;
+      const otInput = $(`[data-labor="${g}.otPeople"]`);
+      if (otInput) otInput.value = people || '';
+    }
     updateLaborSummary();
     scheduleDraft();
   });
@@ -1613,6 +1690,7 @@ function bindEvents() {
     updateLaborSummary();
     scheduleDraft();
   });
+  $('#clearLaborBtn').addEventListener('click', clearLaborSection);
 
   // 机具
   const updateMachineField = e => {
@@ -1635,6 +1713,7 @@ function bindEvents() {
     scheduleDraft();
   });
   $('#addMachineBtn').addEventListener('click', () => addMachine('', 0));
+  $('#clearMachineBtn').addEventListener('click', clearMachineSection);
   $('#machineQuick').addEventListener('click', e => {
     const btn = e.target.closest('[data-machine]');
     if (!btn) return;
@@ -1643,6 +1722,15 @@ function bindEvents() {
 
   // 完成工程量（区域块）
   $('#addWorkBtn').addEventListener('click', addWorkBlock);
+  $('#clearWorksBtn').addEventListener('click', clearAllWorkCodes);
+  $('#clearPlanBtn').addEventListener('click', () => {
+    if (!state.form) return;
+    if (!state.form.plan) { toast('明日计划已是空的'); return; }
+    state.form.plan = '';
+    $('#planInput').value = '';
+    scheduleDraft();
+    toast('已清空明日计划');
+  });
   const workList = $('#workList');
   workList.addEventListener('change', e => {
     if (!state.form) return;
@@ -1672,6 +1760,17 @@ function bindEvents() {
   });
   workList.addEventListener('click', e => {
     if (!state.form) return;
+    const wclear = e.target.closest('[data-wclear]');
+    if (wclear) {
+      const idx = Number(wclear.dataset.wclear);
+      const w = state.form.works[idx];
+      if (!w || !w.codes.length) return;
+      w.codes = [];
+      renderWorkList();
+      scheduleDraft();
+      toast('已清空本区域选择');
+      return;
+    }
     const minus = e.target.closest('.chip-minus');
     if (minus) {
       const idx = Number(minus.dataset.idx);
@@ -1884,6 +1983,30 @@ function updateNetBadge() {
   }
 }
 
+function initKeyboardGuard() {
+  const body = document.body;
+  const vv = window.visualViewport;
+  if (vv) {
+    const update = () => {
+      const shrunk = (window.innerHeight - vv.height) > 120;
+      body.classList.toggle('keyboard-open', shrunk && (vv.scale || 1) <= 1.02);
+    };
+    vv.addEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    update();
+    return;
+  }
+  const editable = el => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
+  document.addEventListener('focusin', e => {
+    if (editable(e.target)) body.classList.add('keyboard-open');
+  });
+  document.addEventListener('focusout', () => {
+    setTimeout(() => {
+      if (!editable(document.activeElement)) body.classList.remove('keyboard-open');
+    }, 50);
+  });
+}
+
 /* ================= Service Worker ================= */
 
 function registerSW() {
@@ -1901,6 +2024,7 @@ function registerSW() {
 
 function init() {
   bindEvents();
+  initKeyboardGuard();
   syncSettingsUI();
   updateNetBadge();
   loadToday(isoDate());

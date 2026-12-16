@@ -42,7 +42,7 @@
           <h2>日报文本</h2>
           <span class="hint-inline">修改内容后请重新生成</span>
         </div>
-        <textarea id="reportOutput" rows="8" spellcheck="false"></textarea>
+        <textarea id="reportOutput" rows="12" spellcheck="false"></textarea>
         <div class="btn-row">
           <button type="button" class="btn primary" id="copyOutputBtn">复制文本</button>
           <button type="button" class="btn" id="shareOutputBtn">分享 / 发微信</button>
@@ -50,48 +50,47 @@
       </div>
 
       <div class="card">
-        <div class="card-head"><h2>人工</h2></div>
+        <div class="card-head">
+          <h2>人工</h2>
+          <button type="button" class="btn mini" id="clearLaborBtn">清空</button>
+        </div>
         <div class="labor-grid">
           <div class="labor-block">
-            <div class="labor-title">主体 <button type="button" class="ot-all" data-ot-all="main">加班全员</button></div>
-            <div class="mini-field">
-              <label>中方 <input type="number" inputmode="numeric" min="0" step="1" data-labor="main.cn" placeholder="0"></label><em>人</em>
+            <div class="labor-title"><span>主体</span><button type="button" class="ot-all" data-ot-all="main">全员加班</button></div>
+            <div class="labor-people">
+              <label class="num-field"><span class="num-label">中方</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="main.cn" placeholder="0"><em>人</em></span></label>
+              <label class="num-field"><span class="num-label">巴工</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="main.pk" placeholder="0"><em>人</em></span></label>
+              <label class="num-field"><span class="num-label">阿工</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="main.ag" placeholder="0"><em>人</em></span></label>
             </div>
-            <div class="mini-field">
-              <label>巴工 <input type="number" inputmode="numeric" min="0" step="1" data-labor="main.pk" placeholder="0"></label><em>人</em>
-            </div>
-            <div class="mini-field">
-              <label>阿工 <input type="number" inputmode="numeric" min="0" step="1" data-labor="main.ag" placeholder="0"></label><em>人</em>
-            </div>
-            <div class="mini-field ot-field">
-              <label>加班 <input type="number" inputmode="numeric" min="0" step="1" data-labor="main.otPeople" placeholder="0"></label><em>人 ×</em>
-              <input type="number" inputmode="decimal" min="0" step="0.5" data-labor="main.otHours" placeholder="0"><em>h</em>
+            <div class="labor-ot">
+              <label class="num-field"><span class="num-label">加班人数</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="main.otPeople" placeholder="0"><em>人</em></span></label>
+              <label class="num-field"><span class="num-label">加班时长</span><span class="num-box"><input type="number" inputmode="decimal" min="0" step="0.5" data-labor="main.otHours" placeholder="0"><em>小时</em></span></label>
             </div>
           </div>
           <div class="labor-block">
-            <div class="labor-title">起重 <button type="button" class="ot-all" data-ot-all="rig">加班全员</button></div>
-            <div class="mini-field">
-              <label>中方 <input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.cn" placeholder="0"></label><em>人</em>
+            <div class="labor-title"><span>起重</span><button type="button" class="ot-all" data-ot-all="rig">全员加班</button></div>
+            <div class="labor-people">
+              <label class="num-field"><span class="num-label">中方</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.cn" placeholder="0"><em>人</em></span></label>
+              <label class="num-field"><span class="num-label">巴工</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.pk" placeholder="0"><em>人</em></span></label>
+              <label class="num-field"><span class="num-label">阿工</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.ag" placeholder="0"><em>人</em></span></label>
             </div>
-            <div class="mini-field">
-              <label>巴工 <input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.pk" placeholder="0"></label><em>人</em>
-            </div>
-            <div class="mini-field">
-              <label>阿工 <input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.ag" placeholder="0"></label><em>人</em>
-            </div>
-            <div class="mini-field ot-field">
-              <label>加班 <input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.otPeople" placeholder="0"></label><em>人 ×</em>
-              <input type="number" inputmode="decimal" min="0" step="0.5" data-labor="rig.otHours" placeholder="0"><em>h</em>
+            <div class="labor-ot">
+              <label class="num-field"><span class="num-label">加班人数</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.otPeople" placeholder="0"><em>人</em></span></label>
+              <label class="num-field"><span class="num-label">加班时长</span><span class="num-box"><input type="number" inputmode="decimal" min="0" step="0.5" data-labor="rig.otHours" placeholder="0"><em>小时</em></span></label>
             </div>
           </div>
         </div>
-        <div class="hint" id="laborSummary">合计 0 人 · 加班 0 人·时</div>
+        <div class="labor-summary" id="laborSummary">合计 0 人 · 加班 0 人·时</div>
+        <p class="hint">点「全员加班」会把该组全部人员填为加班，并默认 1 小时；人数或时长可再修改。</p>
       </div>
 
       <div class="card">
         <div class="card-head">
           <h2>机具</h2>
-          <button type="button" class="btn small" id="addMachineBtn">＋ 添加</button>
+          <div class="card-actions">
+            <button type="button" class="btn mini" id="clearMachineBtn">清空</button>
+            <button type="button" class="btn small" id="addMachineBtn">＋ 添加</button>
+          </div>
         </div>
         <div id="machineList"></div>
         <div class="quick-chips" id="machineQuick">
@@ -117,13 +116,19 @@
       <div class="card">
         <div class="card-head">
           <h2>完成工程量</h2>
-          <button type="button" class="btn small" id="addWorkBtn">＋ 区域</button>
+          <div class="card-actions">
+            <button type="button" class="btn mini" id="clearWorksBtn">清空已选</button>
+            <button type="button" class="btn small" id="addWorkBtn">＋ 区域</button>
+          </div>
         </div>
         <div id="workList"></div>
       </div>
 
       <div class="card">
-        <div class="card-head"><h2>明日计划</h2></div>
+        <div class="card-head">
+          <h2>明日计划</h2>
+          <button type="button" class="btn mini" id="clearPlanBtn">清空</button>
+        </div>
         <textarea id="planInput" rows="3" placeholder="如：旁枝小支架2个；M2段5、6、7榀横梁及斜撑安装"></textarea>
       </div>
 
@@ -204,9 +209,10 @@
           <li><b>离线：</b>第一次打开后自动缓存；在没有网络时也能正常使用。手机没网不影响数据保存。</li>
           <li><b>新图纸：</b>到「数据」→「导入图纸 PDF」，核对区域名称后保存。以后每个新图号、新区域都按同样方式导入。</li>
           <li><b>每日填报：</b>「今日」→ 填人工（中方/巴工/阿工）、机具 → 点编号加 1 件，连点可累计多件（也可批量输入 <code>B-33x3</code> 或 <code>C-14/15x2</code>）→ 填明日计划 →「保存并生成日报」→ 复制或分享到微信群。</li>
+          <li><b>一键清空：</b>各卡片右上角的「清空」可清除该部分内容；工程量的「清空」只清本区域已选编号，「清空已选」清所有区域的编号选择（区域说明会保留）。</li>
           <li><b>备份：</b>换手机、清理 Safari 数据前，在「数据」页导出备份文件保存好。</li>
         </ol>
-        <p class="hint">版本 v1.1 · 纯本地离线应用，不会上传任何现场数据。</p>
+        <p class="hint">版本 v1.2 · 纯本地离线应用，不会上传任何现场数据。</p>
       </div>
     </section>
   </main>
