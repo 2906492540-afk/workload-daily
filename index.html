@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+  <meta name="theme-color" content="#0f6b5c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="606日报">
+  <title>606队施工日报</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icons/icon-180.png">
+  <link rel="icon" type="image/png" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+  <header class="appbar">
+    <div class="appbar-main">
+      <div class="appbar-title" id="appTitle">606队施工日报</div>
+      <div class="appbar-sub">现场工作量统计 · 数据保存在本机</div>
+    </div>
+    <div class="net-pill" id="netBadge">离线可用</div>
+  </header>
+
+  <main class="main">
+    <!-- ============ 今日 ============ -->
+    <section class="view" id="view-today">
+      <div class="card date-card">
+        <label class="field">
+          <span>日期</span>
+          <input type="date" id="reportDate">
+        </label>
+        <label class="field">
+          <span>队伍</span>
+          <input type="text" id="teamInput" inputmode="text" placeholder="606" maxlength="20">
+        </label>
+      </div>
+
+      <div class="card output-card" id="reportOutputWrap" hidden>
+        <div class="card-head">
+          <h2>日报文本</h2>
+          <span class="hint-inline">修改内容后请重新生成</span>
+        </div>
+        <textarea id="reportOutput" rows="8" spellcheck="false"></textarea>
+        <div class="btn-row">
+          <button type="button" class="btn primary" id="copyOutputBtn">复制文本</button>
+          <button type="button" class="btn" id="shareOutputBtn">分享 / 发微信</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>人工</h2></div>
+        <div class="labor-grid">
+          <div class="labor-block">
+            <div class="labor-title">主体</div>
+            <div class="mini-field">
+              <label>中方 <input type="number" inputmode="numeric" min="0" step="1" data-labor="main.cn" placeholder="0"></label><em>人</em>
+            </div>
+            <div class="mini-field">
+              <label>巴工 <input type="number" inputmode="numeric" min="0" step="1" data-labor="main.pk" placeholder="0"></label><em>人</em>
+            </div>
+            <div class="mini-field ot-field">
+              <label>加班 <input type="number" inputmode="numeric" min="0" step="1" data-labor="main.otPeople" placeholder="0"></label><em>人 ×</em>
+              <input type="number" inputmode="decimal" min="0" step="0.5" data-labor="main.otHours" placeholder="0"><em>h</em>
+            </div>
+          </div>
+          <div class="labor-block">
+            <div class="labor-title">起重</div>
+            <div class="mini-field">
+              <label>中方 <input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.cn" placeholder="0"></label><em>人</em>
+            </div>
+            <div class="mini-field">
+              <label>巴工 <input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.pk" placeholder="0"></label><em>人</em>
+            </div>
+            <div class="mini-field ot-field">
+              <label>加班 <input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.otPeople" placeholder="0"></label><em>人 ×</em>
+              <input type="number" inputmode="decimal" min="0" step="0.5" data-labor="rig.otHours" placeholder="0"><em>h</em>
+            </div>
+          </div>
+        </div>
+        <div class="hint" id="laborSummary">合计 0 人 · 加班 0 人·时</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>机具</h2>
+          <button type="button" class="btn small" id="addMachineBtn">＋ 添加</button>
+        </div>
+        <div id="machineList"></div>
+        <div class="quick-chips" id="machineQuick">
+          <button type="button" class="quick-chip" data-machine="50t吊车">50t吊车</button>
+          <button type="button" class="quick-chip" data-machine="100t吊车">100t吊车</button>
+          <button type="button" class="quick-chip" data-machine="25t吊车">25t吊车</button>
+          <button type="button" class="quick-chip" data-machine="升降车">升降车</button>
+          <button type="button" class="quick-chip" data-machine="叉车">叉车</button>
+        </div>
+        <datalist id="machineOptions">
+          <option value="50t吊车"></option>
+          <option value="100t吊车"></option>
+          <option value="25t吊车"></option>
+          <option value="16t汽车吊"></option>
+          <option value="升降车"></option>
+          <option value="叉车"></option>
+          <option value="平板车"></option>
+          <option value="发电机"></option>
+          <option value="焊机"></option>
+        </datalist>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>完成工程量</h2>
+          <button type="button" class="btn small" id="addWorkBtn">＋ 区域</button>
+        </div>
+        <div id="workList"></div>
+      </div>
+
+      <div class="bottom-action">
+        <button type="button" class="btn primary big" id="generateBtn">保存并生成日报</button>
+      </div>
+    </section>
+
+    <!-- ============ 累计 ============ -->
+    <section class="view" id="view-progress" hidden>
+      <div id="progressContent"></div>
+    </section>
+
+    <!-- ============ 数据 ============ -->
+    <section class="view" id="view-data" hidden>
+      <div class="card">
+        <div class="card-head"><h2>导入图纸 PDF</h2></div>
+        <p class="hint">在「文件」里选择图纸 PDF，自动读取材料清单（Assembly list）的编号、数量、单重、总重。图纸文字需可选中（CAD 导出的 PDF）。</p>
+        <label class="file-pick">
+          <input type="file" id="pdfInput" accept="application/pdf,.pdf">
+          <span>选择图纸 PDF</span>
+        </label>
+        <div class="hint" id="pdfStatus"></div>
+        <div id="pendingPreview" class="pending" hidden></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>区域清单</h2></div>
+        <div id="areaList"></div>
+      </div>
+
+      <details class="card">
+        <summary class="card-head summary-line"><h2>手动粘贴清单</h2><span class="hint-inline">其他格式图纸备用</span></summary>
+        <p class="hint">每行一条，用逗号或 Tab 分隔：编号, 规格, 长度mm, 数量, 单重kg, 总重kg。例：<br>B-1, HN400*200*8*13, 2256, 2, 219.74, 439.49</p>
+        <label class="field"><span>区域名称</span><input type="text" id="manualArea" placeholder="如 PR-12-M3"></label>
+        <label class="field"><span>图号（选填）</span><input type="text" id="manualDrawing" placeholder="如 IQ-GMP-10-GC97-..."></label>
+        <textarea id="manualBom" rows="6" placeholder="B-1, HN400*200*8*13, 2256, 2, 219.74, 439.49&#10;C-1, HM390*300*10*16, 11720, 1, 798.52, 798.52"></textarea>
+        <div class="btn-row"><button type="button" class="btn" id="manualParseBtn">解析并预览</button></div>
+        <div class="hint" id="manualStatus"></div>
+      </details>
+
+      <div class="card">
+        <div class="card-head"><h2>备份与恢复</h2></div>
+        <p class="hint">所有数据只保存在这台手机里。清理浏览器数据、换手机前，请先导出备份文件保存到「文件」或微信收藏。</p>
+        <div class="btn-row">
+          <button type="button" class="btn primary" id="exportBtn">导出备份</button>
+          <label class="btn file-btn">
+            <input type="file" id="importFile" accept=".json,application/json">
+            <span>导入备份</span>
+          </label>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn danger ghost" id="clearBtn">清空全部数据</button>
+        </div>
+        <div class="hint" id="backupStatus"></div>
+      </div>
+    </section>
+
+    <!-- ============ 设置 ============ -->
+    <section class="view" id="view-settings" hidden>
+      <div class="card">
+        <div class="card-head"><h2>基本设置</h2></div>
+        <label class="field"><span>队伍名称</span><input type="text" id="settingsTeam" maxlength="20"></label>
+        <label class="field"><span>日报模板</span>
+          <textarea id="settingsTemplate" rows="8" spellcheck="false"></textarea>
+        </label>
+        <p class="hint">可用占位符：<code>{team}</code> 队伍、<code>{date}</code> 日期、<code>{labor}</code> 人工、<code>{machinery}</code> 机具、<code>{work}</code> 工程量、<code>{cumulative}</code> 累计。</p>
+        <div class="btn-row">
+          <button type="button" class="btn primary" id="saveSettingsBtn">保存设置</button>
+          <button type="button" class="btn" id="resetTemplateBtn">恢复默认模板</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>使用说明</h2></div>
+        <ol class="help-list">
+          <li><b>安装到桌面：</b>用 Safari 打开本页 → 点底部「分享」→「添加到主屏幕」。之后点桌面图标即可全屏打开。</li>
+          <li><b>离线：</b>第一次打开后自动缓存；在没有网络时也能正常使用。手机没网不影响数据保存。</li>
+          <li><b>新图纸：</b>到「数据」→「导入图纸 PDF」，核对区域名称后保存。以后每个新图号、新区域都按同样方式导入。</li>
+          <li><b>每日填报：</b>「今日」→ 填人工、机具、选择完成编号（可批量输入如 <code>C-14/15/20</code>）→「保存并生成日报」→ 复制或分享到微信群。</li>
+          <li><b>备份：</b>换手机、清理 Safari 数据前，在「数据」页导出备份文件保存好。</li>
+        </ol>
+        <p class="hint">版本 v1.0 · 纯本地离线应用，不会上传任何现场数据。</p>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar" aria-label="底部导航">
+    <button type="button" class="tab active" data-view="today">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M5 8h14M5 8l-3 6a3.5 3.5 0 0 0 6 0L5 8zm14 0-3 6a3.5 3.5 0 0 0 6 0l-3-6M8 21h8"/></svg>
+      <span>今日</span>
+    </button>
+    <button type="button" class="tab" data-view="progress">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+      <span>累计</span>
+    </button>
+    <button type="button" class="tab" data-view="data">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+      <span>数据</span>
+    </button>
+    <button type="button" class="tab" data-view="settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      <span>设置</span>
+    </button>
+  </nav>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="appLoading" class="loading" hidden>解析中…</div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
