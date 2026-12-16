@@ -79,6 +79,7 @@ if [ "$MODE" = to ]; then
   echo "已回退到 $TARGET 的代码（新增回退提交并推送到 $REMOTE/$BRANCH）。"
   echo "GitHub Pages 通常 1–2 分钟后生效；手机端请重新打开页面或点「设置 → 检查更新」。"
   echo "不要忘记：旧版设置里的日报模板若含「{issues}」字样，请点「恢复默认模板 → 保存设置」，或导入 v1.2 兼容备份。"
+  echo "提示：回退后本脚本会随新版代码从工作区消失；重新上线请执行：git show $RELEASE_TAG:scripts/rollback.sh > /tmp/rollback.sh && bash /tmp/rollback.sh re-release"
   exit 0
 fi
 

@@ -46,8 +46,11 @@ scripts/rollback.sh to-v1.2       # 等价于上面的 git revert；也可：scr
 
 ## 三、重新上线 v1.3.0
 
+> 注意：回退到 v1.2.0 后，工作区里的 `scripts/rollback.sh` 也会随之被撤销（它属于 v1.3.0）。重新上线前先从标签取回脚本（或在回退前把它复制到仓库外留存）：
+
 ```bash
-scripts/rollback.sh re-release
+git show v1.3.0:scripts/rollback.sh > /tmp/rollback.sh
+bash /tmp/rollback.sh re-release
 ```
 
 或手工（按「新 → 旧」顺序撤销回退提交）：
