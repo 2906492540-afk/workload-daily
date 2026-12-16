@@ -646,11 +646,14 @@ body.keyboard-open .bottom-action { display: none; }
 .ton-row:last-child { border-bottom: none; }
 .ton-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
 .ton-head b { font-size: 13px; }
-.ton-head select { min-height: 32px; padding: 3px 7px; font-size: 13px; flex: none; }
+.ton-head select { width: auto; min-width: 92px; max-width: 62%; min-height: 32px; padding: 3px 26px 3px 8px; font-size: 13px; flex: none; }
 .ton-line { font-size: 12.5px; color: var(--muted); margin-bottom: 5px; line-height: 1.6; }
 .ton-line b { color: var(--brand); }
 .ton-line input { width: 64px; min-height: 30px; padding: 2px 5px; font-size: 15px; text-align: center; }
 .ton-row .bar { margin-top: 3px; }
+.tonnage-box { margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.ton-box-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: 14px; }
+.ton-box-head b { color: var(--brand); }
 
 .auto-plan-item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; font-size: 13px; line-height: 1.55; }
 .auto-plan-item input { width: 18px; height: 18px; margin-top: 1px; flex: none; }

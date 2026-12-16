@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 3;
-const APP_VERSION = 'v1.3.0';
+const APP_VERSION = 'v1.4.0';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const OLD_DEFAULT_TEMPLATE = `【{team}队施工日报】{date}
 一、人工：{labor}
@@ -192,8 +192,6 @@ function normalizeSettings(raw) {
   s.template = (!tpl || tpl === OLD_DEFAULT_TEMPLATE.trim() || tpl === V11_DEFAULT_TEMPLATE.trim() || tpl === V12_DEFAULT_TEMPLATE.trim())
     ? DEFAULT_TEMPLATE : tpl;
   s.team = String(s.team || '606').trim() || '606';
-  s.trades = cleanList(s.trades);
-  if (!s.trades.length) s.trades = [...DEFAULT_TRADES];
   s.units = cleanList(s.units);
   if (!s.units.length) s.units = [...DEFAULT_UNITS];
   s.machineCatalog = normalizeMachineCatalog(s.machineCatalog);
@@ -207,7 +205,6 @@ function emptyDb() {
     settings: {
       team: '606',
       template: DEFAULT_TEMPLATE,
-      trades: [...DEFAULT_TRADES],
       units: [...DEFAULT_UNITS],
       machineCatalog: DEFAULT_MACHINE_CATALOG.map(m => ({ ...m })),
       taskCatalog: DEFAULT_TASK_CATALOG.map(t => ({ ...t }))
@@ -256,17 +253,23 @@ function migrateDb(d) {
   };
 
   const migrateRecord = rec => {
+    // 人工主数据是 v1.2 结构（主体 / 起重 × 中方、巴工、阿工 + 加班人数/时长）；
+    // v1.3 里只有 manpower 的记录则从 manpower 折算回来。
+    const labor = (rec.labor && typeof rec.labor === 'object' && rec.labor.main)
+      ? normalizeLabor(rec.labor)
+      : legacyLaborFromManpower(rec.manpower || {});
     const out = {
       ...rec,
       plan: typeof rec.plan === 'string' ? rec.plan : '',
-      manpower: rec.manpower ? normalizeManpower(rec.manpower) : legacyLaborToManpower(rec.labor),
+      labor,
+      // v1.3 兼容镜像字段（回退到 v1.3 时仍可读取人工）
+      manpower: legacyLaborToManpower(labor),
       machinery: migrateMachinery(rec),
       tasks: (Array.isArray(rec.tasks) ? rec.tasks : []).map(normalizeTask),
       areaStatus: Object.assign({}, rec.areaStatus && typeof rec.areaStatus === 'object' ? rec.areaStatus : {}),
       works: (Array.isArray(rec.works) ? rec.works : []).map(migrateWork)
     };
     // v1.2 兼容镜像字段：如果回退到旧版，旧版仍能读取人工与机具
-    out.labor = legacyLaborFromManpower(out.manpower);
     out.machines = legacyMachinesFromMachinery(out.machinery);
     return out;
   };
@@ -533,6 +536,72 @@ function manpowerText(m) {
   return lines.length ? lines.join('\n') : '无。';
 }
 
+/* ---------- 人工（v1.2 版：主体 / 起重 × 中方、巴工、阿工 + 加班人数/时长） ---------- */
+
+function blankLabor() {
+  return {
+    main: { cn: 0, pk: 0, ag: 0, otPeople: 0, otHours: 0 },
+    rig: { cn: 0, pk: 0, ag: 0, otPeople: 0, otHours: 0 }
+  };
+}
+
+function normalizeLabor(l) {
+  const b = blankLabor();
+  for (const g of ['main', 'rig']) {
+    for (const k of ['cn', 'pk', 'ag', 'otPeople', 'otHours']) {
+      b[g][k] = num(l && l[g] ? l[g][k] : 0);
+    }
+  }
+  return b;
+}
+
+function laborGroupPeople(g) {
+  return num(g && g.cn) + num(g && g.pk) + num(g && g.ag);
+}
+
+function laborGroupOvertimePeople(g) {
+  return Math.min(num(g && g.otPeople), laborGroupPeople(g));
+}
+
+function laborTotals(l) {
+  const L = normalizeLabor(l);
+  const cn = L.main.cn + L.rig.cn;
+  const pk = L.main.pk + L.rig.pk;
+  const ag = L.main.ag + L.rig.ag;
+  const ot = laborGroupOvertimePeople(L.main) * L.main.otHours +
+    laborGroupOvertimePeople(L.rig) * L.rig.otHours;
+  const people = cn + pk + ag;
+  return { cn, pk, ag, people, ot, workHours: people * 8 + ot };
+}
+
+function laborGroupLine(label, g) {
+  const people = laborGroupPeople(g);
+  if (people <= 0) return '';
+  const parts = [];
+  if (num(g.cn) > 0) parts.push(`中方${fmtNum(g.cn)}人`);
+  if (num(g.pk) > 0) parts.push(`巴工${fmtNum(g.pk)}人`);
+  if (num(g.ag) > 0) parts.push(`阿工${fmtNum(g.ag)}人`);
+  let s = `${label}${parts.join('、')}`;
+  const otPeople = laborGroupOvertimePeople(g);
+  const otHours = num(g.otHours);
+  if (otPeople > 0 && otHours > 0) {
+    s += otPeople >= people
+      ? `（全员加班${fmtNum(otHours)}小时）`
+      : `（加班${fmtNum(otPeople)}人×${fmtNum(otHours)}小时）`;
+  }
+  return s;
+}
+
+function laborText(l) {
+  const L = normalizeLabor(l);
+  const lines = [];
+  const mainLine = laborGroupLine('主体：', L.main);
+  if (mainLine) lines.push(mainLine);
+  const rigLine = laborGroupLine('起重：', L.rig);
+  if (rigLine) lines.push(rigLine);
+  return lines.length ? lines.join('\n') : '无。';
+}
+
 // 旧版 labor（主体/起重 × 中方/巴工/阿工）转新版 manpower，仅用于兼容旧数据
 function legacyLaborToManpower(l) {
   const g = x => {
@@ -685,7 +754,7 @@ function recordToForm(rec) {
     date: rec.date,
     team: rec.team || db.settings.team || '',
     plan: typeof rec.plan === 'string' ? rec.plan : '',
-    manpower: normalizeManpower(rec.manpower || legacyLaborToManpower(rec.labor), db.settings.trades),
+    labor: normalizeLabor(rec.labor || legacyLaborFromManpower(rec.manpower)),
     machinery: normalizeMachinery(rec.machinery || ((rec.machines || []).map(m => ({
       name: m && m.name, count: m && m.qty, unit: m && m.unit, hours: 0
     })))),
@@ -704,13 +773,7 @@ function cloneForm(f) {
     date: f.date,
     team: f.team,
     plan: f.plan || '',
-    manpower: {
-      amTotal: f.manpower.amTotal,
-      pmTotal: f.manpower.pmTotal,
-      otPersons: f.manpower.otPersons,
-      otHours: f.manpower.otHours || 0,
-      trades: f.manpower.trades.map(t => ({ ...t }))
-    },
+    labor: normalizeLabor(f.labor),
     machinery: f.machinery.map(m => ({ ...m })),
     tasks: f.tasks.map(t => ({ ...t })),
     areaStatus: { ...f.areaStatus },
@@ -734,7 +797,7 @@ function newForm(date) {
     date,
     team: db.settings.team || '',
     plan: '',
-    manpower: blankManpower(db.settings.trades),
+    labor: blankLabor(),
     machinery: [],
     tasks: [],
     areaStatus: {},
@@ -807,10 +870,37 @@ function reportGroupLines(area, entries) {
   });
 }
 
+function areaStatsLines(rec) {
+  if (!db.areas.length) return [];
+  const base = computeInstalledMap(rec.id);
+  const extraByArea = new Map();
+  for (const w of rec.works || []) {
+    if (!areaById(w.areaId)) continue;
+    if (!extraByArea.has(w.areaId)) extraByArea.set(w.areaId, []);
+    extraByArea.get(w.areaId).push(...(w.codes || []));
+  }
+  const lines = [];
+  for (const area of db.areas) {
+    const extra = extraByArea.get(area.id) || [];
+    const baseP = progressForArea(area, base, []);
+    const cumP = progressForArea(area, base, extra);
+    const todayKg = Math.max(0, cumP.doneWeight - baseP.doneWeight);
+    const statusVal = rec.areaStatus && rec.areaStatus[area.id] ? rec.areaStatus[area.id] : '';
+    if (todayKg <= 0 && cumP.doneWeight <= 0 && !statusVal) continue;
+    const cumTon = cumP.doneWeight / 1000;
+    const autoPlan = areaTotals(area).weight / 1000;
+    const hasOverride = area.planTons != null && area.planTons !== '' && Number.isFinite(Number(area.planTons));
+    const planTon = hasOverride ? Number(area.planTons) : autoPlan;
+    const st = AREA_STATUS_OPTIONS.find(o => o.value === statusVal);
+    lines.push(`${shortAreaName(area.name)}：今日 ${fmtTon(todayKg / 1000)}t，累计 ${fmtTon(cumTon)}/${fmtTon(planTon)}t（${pctText(cumTon, planTon)}%${st ? '，' + st.label : ''}）`);
+  }
+  return lines;
+}
+
 function buildReportText(rec) {
   const base = computeInstalledMap(rec.id);
   const team = String(rec.team || db.settings.team || '').trim();
-  const labor = manpowerText(rec.manpower || legacyLaborToManpower(rec.labor));
+  const labor = laborText(rec.labor || legacyLaborFromManpower(rec.manpower));
   const machinery = machineryText(rec.machinery || []);
   const workBlocks = [];
   const areaExtras = new Map();
@@ -842,7 +932,9 @@ function buildReportText(rec) {
     workBlocks.push(blockLines.join('\n'));
   }
 
-  const work = workBlocks.length ? workBlocks.join('\n\n') : '无。';
+  const statLines = areaStatsLines(rec);
+  let work = workBlocks.length ? workBlocks.join('\n\n') : '无。';
+  if (statLines.length) work += (work === '无。' ? '' : '\n\n') + '区域统计：\n' + statLines.join('\n');
 
   const cumParts = [];
   for (const [areaId, codeMap] of areaExtras) {
@@ -907,7 +999,7 @@ function savingDraftNow() {
   if (!state.form) return;
   if (!state.dirty) return;
   const f = cloneForm(state.form);
-  f.labor = legacyLaborFromManpower(f.manpower);
+  f.manpower = legacyLaborToManpower(f.labor);
   f.machines = legacyMachinesFromMachinery(f.machinery);
   f.updatedAt = Date.now();
   db.drafts[f.date] = f;
@@ -949,7 +1041,7 @@ function loadToday(date) {
     state.form = newForm(date);
     const prev = prevRecord(date);
     if (prev) {
-      state.form.manpower = normalizeManpower(prev.manpower || legacyLaborToManpower(prev.labor), db.settings.trades);
+      state.form.labor = normalizeLabor(prev.labor || legacyLaborFromManpower(prev.manpower));
       state.form.machinery = normalizeMachinery(prev.machinery || []).map(m => ({ ...m }));
       state.copiedFrom = prev.date;
     }
@@ -983,12 +1075,7 @@ function refreshTodayUI() {
   const planInput = $('#planInput');
   if (planInput) planInput.value = f.plan || '';
 
-  $$('[data-mp]').forEach(inp => {
-    const v = f.manpower[inp.dataset.mp];
-    inp.value = v ? v : '';
-  });
-
-  renderTradeInputs();
+  setLaborInputs();
   updateLaborSummary();
   renderMachineList();
   renderTaskTypeQuick();
@@ -998,31 +1085,21 @@ function refreshTodayUI() {
   updateHeaderTitle();
 }
 
-function tradeNamesForForm() {
-  const names = [];
-  for (const n of (db.settings.trades || [])) if (n && !names.includes(n)) names.push(n);
-  for (const t of (state.form.manpower.trades || [])) if (t && t.name && !names.includes(t.name)) names.push(t.name);
-  return names;
-}
-
-function renderTradeInputs() {
-  const wrap = $('#tradeInputs');
-  if (!wrap || !state.form) return;
-  const map = new Map((state.form.manpower.trades || []).map(t => [t.name, t.count]));
-  wrap.innerHTML = tradeNamesForForm().map(name =>
-    `<label class="num-field trade-field"><span class="num-label">${esc(name)}</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-trade="${esc(name)}" value="${map.get(name) ? map.get(name) : ''}" placeholder="0"><em>人</em></span></label>`
-  ).join('');
+function setLaborInputs() {
+  if (!state.form) return;
+  $$('[data-labor]').forEach(inp => {
+    const [g, k] = String(inp.dataset.labor || '').split('.');
+    const v = state.form.labor && state.form.labor[g] ? state.form.labor[g][k] : 0;
+    inp.value = v ? v : '';
+  });
 }
 
 function updateLaborSummary() {
   const el = $('#laborSummary');
   if (!el || !state.form) return;
-  const M = state.form.manpower;
-  const t = manpowerTotals(M);
-  const tradeSum = M.trades.filter(x => x.count > 0).map(x => `${esc(x.name)}${fmtNum(x.count)}`).join(' · ');
+  const t = laborTotals(state.form.labor);
   el.innerHTML =
-    `<span>上午 ${fmtNum(t.am)} 人 · 下午 ${fmtNum(t.pm)} 人 · 中午加班 ${fmtNum(t.ot)} 人</span>` +
-    (tradeSum ? `<span>工种：${tradeSum} 人</span>` : '') +
+    `<span>合计 ${fmtNum(t.people)} 人 · 加班 ${fmtNum(t.ot)} 人·时</span>` +
     (state.copiedFrom ? `<span class="warn">已复制 ${fmtDateDot(state.copiedFrom)} 的人工与机具，请按今天修改</span>` : '');
 }
 
@@ -1267,28 +1344,6 @@ function renderDerived() {
   updateBomBadge();
 }
 
-function copyPrevDay(silent = false) {
-  if (!state.form) return false;
-  const prev = prevRecord(state.form.date);
-  if (!prev) {
-    if (!silent) toast('没有上一天的记录可复制');
-    return false;
-  }
-  state.form.manpower = normalizeManpower(prev.manpower || legacyLaborToManpower(prev.labor), db.settings.trades);
-  state.form.machinery = normalizeMachinery(prev.machinery || []).map(m => ({ ...m }));
-  state.copiedFrom = prev.date;
-  $$('[data-mp]').forEach(inp => {
-    const v = state.form.manpower[inp.dataset.mp];
-    inp.value = v ? v : '';
-  });
-  renderTradeInputs();
-  updateLaborSummary();
-  renderMachineList();
-  scheduleDraft();
-  if (!silent) toast(`已复制 ${fmtDateDot(prev.date)} 的人工与机具`);
-  return true;
-}
-
 /* ---------- 工作区域块 ---------- */
 
 function chipsHTML(w, i, area) {
@@ -1421,10 +1476,9 @@ function updateWorkMeta(i) {
 
 function clearLaborSection() {
   if (!state.form) return;
-  state.form.manpower = blankManpower(db.settings.trades);
+  state.form.labor = blankLabor();
   state.copiedFrom = '';
-  $$('[data-mp]').forEach(inp => { inp.value = ''; });
-  renderTradeInputs();
+  setLaborInputs();
   updateLaborSummary();
   scheduleDraft();
   toast('已清空人工');
@@ -1564,7 +1618,7 @@ function formToRecord() {
   for (const [id, st] of Object.entries(f.areaStatus || {})) {
     if (id && ['installing', 'pending_inspection', 'accepted'].includes(st)) areaStatus[id] = st;
   }
-  const mp = normalizeManpower(f.manpower, db.settings.trades);
+  const lp = normalizeLabor(f.labor);
   const machinery = (f.machinery || [])
     .filter(m => m && String(m.name || '').trim() && num(m.count) > 0)
     .map(m => ({ name: String(m.name).trim(), count: num(m.count), unit: m.unit || '辆', hours: num(m.hours) }));
@@ -1573,16 +1627,12 @@ function formToRecord() {
     date: f.date,
     team: String(f.team || db.settings.team || '').trim(),
     plan: String(f.plan || '').trim(),
-    manpower: {
-      amTotal: mp.amTotal,
-      pmTotal: mp.pmTotal,
-      otPersons: mp.otPersons,
-      otHours: mp.otHours,
-      trades: mp.trades.filter(x => x.count > 0)
-    },
+    // 人工主数据（v1.2 版结构：主体 / 起重 × 人种 + 加班）
+    labor: lp,
+    // v1.3 兼容镜像字段：回退到 v1.3 后仍可读取人工
+    manpower: legacyLaborToManpower(lp),
     machinery,
     // v1.2 兼容镜像字段：回退旧版后旧版仍可读取
-    labor: legacyLaborFromManpower(mp),
     machines: legacyMachinesFromMachinery(machinery),
     tasks,
     areaStatus,
@@ -1600,8 +1650,8 @@ function generateFromForm() {
     return;
   }
   const rec = formToRecord();
-  const mt = manpowerTotals(rec.manpower);
-  if (!rec.works.length && !rec.tasks.length && !rec.machinery.length && !Object.keys(rec.areaStatus).length && mt.people === 0 && !rec.plan) {
+  const lt = laborTotals(rec.labor);
+  if (!rec.works.length && !rec.tasks.length && !rec.machinery.length && !Object.keys(rec.areaStatus).length && lt.people === 0 && !rec.plan) {
     toast('还没有填写任何内容');
     return;
   }
@@ -1699,7 +1749,7 @@ function weeklyStats() {
   let newQty = 0;
   let newWeight = 0;
   let peopleDays = 0;
-  let otPeople = 0;
+  let otHours = 0;
   let recordCount = 0;
 
   for (const rec of recs) {
@@ -1724,12 +1774,12 @@ function weeklyStats() {
     }
     if (inWeek) {
       recordCount += 1;
-      const t = manpowerTotals(rec.manpower || legacyLaborToManpower(rec.labor));
+      const t = laborTotals(rec.labor || legacyLaborFromManpower(rec.manpower));
       peopleDays += t.people;
-      otPeople += t.ot;
+      otHours += t.ot;
     }
   }
-  return { start, end, recordCount, newCodes, newQty, newWeight: round2(newWeight), peopleDays, otPeople };
+  return { start, end, recordCount, newCodes, newQty, newWeight: round2(newWeight), peopleDays, otHours };
 }
 
 function recordBrief(rec) {
@@ -1752,9 +1802,9 @@ function recordBrief(rec) {
     }
   }
   let s = parts.length ? parts.join('；') : '无工程量';
-  const lt = manpowerTotals(rec.manpower || legacyLaborToManpower(rec.labor));
+  const lt = laborTotals(rec.labor || legacyLaborFromManpower(rec.manpower));
   s += ` · 人工${fmtNum(lt.people)}人`;
-  if (lt.ot > 0) s += ` · 中午加班${fmtNum(lt.ot)}人`;
+  if (lt.ot > 0) s += ` · 加班${fmtNum(lt.ot)}人·时`;
   if ((rec.machinery || []).length) s += ` · 机具${rec.machinery.length}项`;
   return s;
 }
@@ -1807,7 +1857,7 @@ function renderProgress() {
         <div class="stat"><b>${w.newCodes}</b><span>新完成编号（${w.recordCount} 天日报）</span></div>
         <div class="stat"><b>${fmtNum(w.newQty)} 件</b><span>折合工程量 ${fmtWeight(w.newWeight)} t</span></div>
         <div class="stat"><b>${fmtNum(w.peopleDays)} 人日</b><span>出勤人工</span></div>
-        <div class="stat"><b>${fmtNum(w.otPeople)} 人</b><span>中午加班</span></div>
+        <div class="stat"><b>${fmtNum(w.otHours)} 人·时</b><span>加班</span></div>
       </div>
     </div>
   `;
@@ -2178,8 +2228,6 @@ function syncSettingsUI() {
   if (verEl) verEl.textContent = APP_VERSION;
   if (teamInput) teamInput.value = db.settings.team || '';
   if (tplInput) tplInput.value = db.settings.template || DEFAULT_TEMPLATE;
-  const trades = $('#settingsTrades');
-  if (trades) trades.value = (db.settings.trades || []).join('\n');
   const machines = $('#settingsMachines');
   if (machines) machines.value = machineCatalog().map(m => [m.name, m.unit, m.hours || ''].join(', ')).join('\n');
   const units = $('#settingsUnits');
@@ -2254,8 +2302,6 @@ function saveSettings() {
 }
 
 function saveConfig() {
-  const trades = cleanList(String($('#settingsTrades').value || '').split(/\r?\n/));
-  db.settings.trades = trades.length ? trades : [...DEFAULT_TRADES];
   const mcat = parseMachineCatalogText($('#settingsMachines').value);
   db.settings.machineCatalog = mcat.length ? mcat : DEFAULT_MACHINE_CATALOG.map(m => ({ ...m }));
   const units = [...new Set(String($('#settingsUnits').value || '').split(/[，,、\s]+/).map(s => s.trim()).filter(Boolean))];
@@ -2263,7 +2309,6 @@ function saveConfig() {
   const tc = collectTaskCatalogFromEditor();
   db.settings.taskCatalog = tc.length ? tc : DEFAULT_TASK_CATALOG.map(t => ({ ...t }));
   saveDb();
-  if (state.form) state.form.manpower = normalizeManpower(state.form.manpower, db.settings.trades);
   syncSettingsUI();
   refreshTodayUI();
   toast('配置已保存');
@@ -2285,7 +2330,7 @@ function buildLegacyBackupData() {
       date: rec.date,
       team: rec.team,
       plan: rec.plan || '',
-      labor: legacyLaborFromManpower(rec.manpower || legacyLaborToManpower(rec.labor)),
+      labor: rec.labor || legacyLaborFromManpower(rec.manpower),
       machines: legacyMachinesFromMachinery(rec.machinery ||
         (rec.machines || []).map(m => ({ name: m && m.name, count: m && m.qty, unit: m && m.unit }))),
       works: rec.works || [],
@@ -2387,27 +2432,32 @@ function bindEvents() {
   if (reportOutput) reportOutput.addEventListener('input', fitReportEditor);
   window.addEventListener('resize', fitReportEditor);
 
-  // 人工输入（上午/下午/中午加班 + 工种人数）
+  // 人工输入（v1.2 版：主体/起重 × 中方/巴工/阿工 + 加班人数/时长）
   $('#view-today').addEventListener('input', e => {
     if (!state.form) return;
-    const mp = e.target.closest('[data-mp]');
-    if (mp) {
-      state.form.manpower[mp.dataset.mp] = num(mp.value);
-      updateLaborSummary();
-      scheduleDraft();
-      return;
-    }
-    const tr = e.target.closest('[data-trade]');
-    if (tr) {
-      const name = tr.dataset.trade;
-      let item = state.form.manpower.trades.find(t => t.name === name);
-      if (!item) { item = { name, count: 0 }; state.form.manpower.trades.push(item); }
-      item.count = num(tr.value);
-      updateLaborSummary();
-      scheduleDraft();
-    }
+    const inp = e.target.closest('[data-labor]');
+    if (!inp) return;
+    const [g, k] = String(inp.dataset.labor || '').split('.');
+    if (!state.form.labor[g]) return;
+    state.form.labor[g][k] = num(inp.value);
+    updateLaborSummary();
+    scheduleDraft();
   });
-  $('#copyPrevBtn').addEventListener('click', () => copyPrevDay(false));
+  $('#view-today').addEventListener('click', e => {
+    const btn = e.target.closest('[data-ot-all]');
+    if (!btn || !state.form) return;
+    const g = btn.dataset.otAll;
+    if (!state.form.labor[g]) return;
+    const L = state.form.labor[g];
+    const people = laborGroupPeople(L);
+    if (people <= 0) { toast('请先填写该组人数'); return; }
+    L.otPeople = people;
+    if (!num(L.otHours)) L.otHours = 1;
+    $$(`[data-labor="${g}.otPeople"]`).forEach(inp => { inp.value = L.otPeople; });
+    $$(`[data-labor="${g}.otHours"]`).forEach(inp => { inp.value = L.otHours; });
+    updateLaborSummary();
+    scheduleDraft();
+  });
   $('#clearLaborBtn').addEventListener('click', clearLaborSection);
 
   // 机具
