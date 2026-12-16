@@ -232,12 +232,13 @@ select {
   line-height: 1.55;
 }
 .labor-summary b { font-weight: 700; }
+.labor-summary .warn { color: var(--warn); font-weight: 600; }
 
 /* ---------- Machines ---------- */
 .machine-row {
   display: grid;
-  grid-template-columns: 1fr 66px 68px 34px;
-  gap: 6px;
+  grid-template-columns: 1fr 52px 58px 54px 34px;
+  gap: 5px;
   align-items: center;
   margin-top: 8px;
 }
@@ -588,4 +589,86 @@ body.keyboard-open .bottom-action { display: none; }
   .num-field { gap: 3px; font-size: 12px; }
   .num-box { gap: 2px; }
   .machine-row { grid-template-columns: 1fr 56px 62px 34px; }
+}
+
+/* ---------- v1.3 P0 additions ---------- */
+.labor-totals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.labor-totals .num-field { flex-direction: column; align-items: stretch; gap: 3px; }
+.labor-totals .num-label { text-align: center; }
+.trade-title { margin: 12px 0 6px; font-size: 12px; font-weight: 700; color: var(--muted); }
+.trade-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.trade-grid .trade-field { flex-direction: column; align-items: stretch; gap: 3px; }
+.trade-grid .num-label { text-align: center; overflow: hidden; text-overflow: ellipsis; }
+
+.type-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+.type-chip {
+  border: 1px solid #b9cec7;
+  background: #f5faf8;
+  color: var(--brand);
+  border-radius: 999px;
+  padding: 7px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  min-height: 36px;
+}
+.type-chip:active { background: #dff0ea; }
+
+.task-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 11px 11px;
+  background: #fafcfb;
+  margin-top: 10px;
+}
+.task-card:first-child { margin-top: 10px; }
+.task-head { display: flex; align-items: center; gap: 6px; }
+.task-head select { flex: 1; min-height: 38px; font-size: 15px; font-weight: 700; }
+.task-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 8px; margin-top: 8px; }
+.task-grid label, .task-status-row label { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 11.5px; color: var(--muted); }
+.task-grid input, .task-grid select, .task-status-row input, .task-status-row select { min-height: 36px; padding: 5px 7px; font-size: 16px; width: 100%; min-width: 0; }
+.task-grid .wide { grid-column: 1 / -1; }
+.task-status-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; margin-top: 8px; }
+.task-preview {
+  margin-top: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--brand-soft);
+  color: var(--brand-2);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.issue-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.7; }
+.issue-list li { margin: 2px 0; }
+
+.ton-row { padding: 9px 0; border-bottom: 1px dashed var(--line); }
+.ton-row:last-child { border-bottom: none; }
+.ton-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+.ton-head b { font-size: 13px; }
+.ton-head select { min-height: 32px; padding: 3px 7px; font-size: 13px; flex: none; }
+.ton-line { font-size: 12.5px; color: var(--muted); margin-bottom: 5px; line-height: 1.6; }
+.ton-line b { color: var(--brand); }
+.ton-line input { width: 64px; min-height: 30px; padding: 2px 5px; font-size: 15px; text-align: center; }
+.ton-row .bar { margin-top: 3px; }
+
+.auto-plan-item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; font-size: 13px; line-height: 1.55; }
+.auto-plan-item input { width: 18px; height: 18px; margin-top: 1px; flex: none; }
+.auto-plan-item span { word-break: break-word; }
+
+.yesterday-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.7; }
+.bom-fold { margin-top: 12px; }
+.bom-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.bom-fold[open] > .bom-tools { margin-top: 8px; }
+
+.tt-row { border: 1px solid var(--line); border-radius: 10px; padding: 8px; margin-top: 8px; background: #fafcfb; }
+.tt-row:first-child { margin-top: 8px; }
+.tt-line { display: grid; grid-template-columns: 1fr 58px 72px 34px; gap: 5px; align-items: center; }
+.tt-row input, .tt-row select { min-height: 34px; padding: 4px 6px; font-size: 15px; width: 100%; min-width: 0; box-sizing: border-box; }
+.tt-row > input { margin-top: 5px; }
+#taskTypeSettings .tt-row > input[data-tt="template"] { font-size: 12px; }
+@media (max-width: 360px) {
+  .task-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .labor-totals, .trade-grid { gap: 5px; }
+  .tt-line { grid-template-columns: 1fr 48px 62px 30px; }
 }

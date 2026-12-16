@@ -1,7 +1,7 @@
 import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const OLD_DEFAULT_TEMPLATE = `【{team}队施工日报】{date}
 一、人工：{labor}
 二、机具：{machinery}
@@ -17,7 +17,7 @@ const V11_DEFAULT_TEMPLATE = `每日施工日报
 {work}
 四、明日计划
 {plan}`;
-const DEFAULT_TEMPLATE = `每日施工日报
+const V12_DEFAULT_TEMPLATE = `每日施工日报
 日期：{date}　队伍（{team}）：
 
 一、人工
@@ -31,6 +31,65 @@ const DEFAULT_TEMPLATE = `每日施工日报
 
 四、明日计划
 {plan}`;
+const DEFAULT_TEMPLATE = `每日施工日报
+日期：{date}　队伍（{team}）：
+
+一、人工
+{labor}
+
+二、机具
+{machinery}
+
+三、工程量
+{work}
+
+四、问题与报验
+{issues}
+
+五、明日工作安排
+{plan}`;
+const DEFAULT_TRADES = ['阿工', '起重', '司机'];
+const DEFAULT_UNITS = ['片', '框', '根', '个', '包', '车', '件', '处', '项', '人', '吨', '米', '套'];
+const DEFAULT_MACHINE_CATALOG = [
+  { name: '50t吊车', unit: '辆', hours: 10 },
+  { name: '100t吊车', unit: '辆', hours: 10 },
+  { name: '5t叉车', unit: '台', hours: 10 },
+  { name: '发电机', unit: '台', hours: 8 },
+  { name: '曲臂车', unit: '台', hours: 10 },
+  { name: '焊机', unit: '台', hours: 8 }
+];
+const DEFAULT_TASK_CATALOG = [
+  { key: 'fitup', name: '组对', unit: '片', stage: 'fitup', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'install', name: '安装', unit: '根', stage: 'install', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'bolt', name: '螺栓紧固', unit: '片', stage: 'bolt', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'transport', name: '倒运', unit: '车', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'load', name: '装车', unit: '车', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'unload', name: '卸车', unit: '车', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'unpack', name: '掏箱', unit: '包', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'count', name: '清点标记', unit: '件', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'sort', name: '分拣', unit: '件', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'cure', name: '养护', unit: '个', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'chisel', name: '凿毛', unit: '个', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'selfcheck', name: '自检', unit: '处', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'inspect', name: '检查', unit: '项', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'other', name: '其他', unit: '项', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' }
+];
+const TASK_STATUS_OPTIONS = [
+  { value: 'done', label: '完成' },
+  { value: 'partial', label: '部分完成' },
+  { value: 'blocked', label: '问题/暂停' }
+];
+const AREA_STATUS_OPTIONS = [
+  { value: 'installing', label: '安装中' },
+  { value: 'pending_inspection', label: '安装完成待报验' },
+  { value: 'accepted', label: '报验通过' }
+];
+const TASK_STAGES = [
+  { value: 'none', label: '—' },
+  { value: 'fitup', label: '组对' },
+  { value: 'install', label: '安装' },
+  { value: 'bolt', label: '螺栓紧固' }
+];
 const TYPE_ORDER = ['C', 'B', 'H', 'Hb', 'LP', 'Lp', 'V', 'Vb'];
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -56,6 +115,8 @@ function fmtNum(n) {
 }
 
 function fmtWeight(n) { return (Number(n) || 0).toFixed(2); }
+
+function fmtTon(t) { return String(Math.round((Number(t) || 0) * 1000) / 1000); }
 
 function pctText(a, b) {
   if (!b) return '0.0';
@@ -98,10 +159,57 @@ function showLoading(on) {
 
 /* ================= 数据存取 ================= */
 
+function cleanList(arr) {
+  return (Array.isArray(arr) ? arr : []).map(v => String(v || '').trim()).filter(Boolean);
+}
+
+function normalizeTaskCatalog(list) {
+  const src = Array.isArray(list) && list.length ? list : DEFAULT_TASK_CATALOG;
+  return src.map(t => ({
+    key: String((t && t.key) || uid('t')),
+    name: String((t && t.name) || '').trim(),
+    unit: String((t && t.unit) || '件').trim(),
+    stage: String((t && t.stage) || 'none'),
+    template: String((t && t.template) || '{area} {axis} {desc}{type} {qty}{unit}{persons}').trim()
+  })).filter(t => t.name);
+}
+
+function normalizeMachineCatalog(list) {
+  const src = Array.isArray(list) && list.length ? list : DEFAULT_MACHINE_CATALOG;
+  return src.map(m => ({
+    name: String((m && m.name) || '').trim(),
+    unit: String((m && m.unit) || '辆').trim(),
+    hours: num(m && m.hours)
+  })).filter(m => m.name);
+}
+
+function normalizeSettings(raw) {
+  const base = emptyDb().settings;
+  const s = Object.assign({}, base, raw || {});
+  const tpl = String(s.template || '').trim();
+  s.template = (!tpl || tpl === OLD_DEFAULT_TEMPLATE.trim() || tpl === V11_DEFAULT_TEMPLATE.trim() || tpl === V12_DEFAULT_TEMPLATE.trim())
+    ? DEFAULT_TEMPLATE : tpl;
+  s.team = String(s.team || '606').trim() || '606';
+  s.trades = cleanList(s.trades);
+  if (!s.trades.length) s.trades = [...DEFAULT_TRADES];
+  s.units = cleanList(s.units);
+  if (!s.units.length) s.units = [...DEFAULT_UNITS];
+  s.machineCatalog = normalizeMachineCatalog(s.machineCatalog);
+  s.taskCatalog = normalizeTaskCatalog(s.taskCatalog);
+  return s;
+}
+
 function emptyDb() {
   return {
     version: DB_VERSION,
-    settings: { team: '606', template: DEFAULT_TEMPLATE },
+    settings: {
+      team: '606',
+      template: DEFAULT_TEMPLATE,
+      trades: [...DEFAULT_TRADES],
+      units: [...DEFAULT_UNITS],
+      machineCatalog: DEFAULT_MACHINE_CATALOG.map(m => ({ ...m })),
+      taskCatalog: DEFAULT_TASK_CATALOG.map(t => ({ ...t }))
+    },
     areas: [],
     records: [],
     drafts: {}
@@ -110,12 +218,8 @@ function emptyDb() {
 
 function migrateDb(d) {
   const base = emptyDb();
-  const srcVersion = Number(d.version) || 1;
-  const settings = Object.assign({}, base.settings, d.settings || {});
-  const tpl = String(settings.template || '').trim();
-  if (!tpl || tpl === OLD_DEFAULT_TEMPLATE.trim() || tpl === V11_DEFAULT_TEMPLATE.trim()) {
-    settings.template = DEFAULT_TEMPLATE;
-  }
+  const srcVersion = Number(d.schemaVersion != null ? d.schemaVersion : (d.version != null ? d.version : 1));
+  const settings = normalizeSettings(Object.assign({}, base.settings, d.settings || {}));
 
   const areas = Array.isArray(d.areas) ? d.areas : [];
   const areaMap = new Map(areas.map(a => [a.id, a]));
@@ -142,11 +246,27 @@ function migrateDb(d) {
     return { areaId: String(w.areaId || ''), desc: String(w.desc || ''), codes };
   };
 
-  const migrateRecord = rec => ({
-    ...rec,
-    plan: typeof rec.plan === 'string' ? rec.plan : '',
-    works: (Array.isArray(rec.works) ? rec.works : []).map(migrateWork)
-  });
+  const migrateMachinery = rec => {
+    if (Array.isArray(rec.machinery)) return normalizeMachinery(rec.machinery);
+    return normalizeMachinery((rec.machines || []).map(m => ({
+      name: m && m.name, count: m && m.qty, unit: m && m.unit, hours: 0
+    })));
+  };
+
+  const migrateRecord = rec => {
+    const out = {
+      ...rec,
+      plan: typeof rec.plan === 'string' ? rec.plan : '',
+      manpower: rec.manpower ? normalizeManpower(rec.manpower) : legacyLaborToManpower(rec.labor),
+      machinery: migrateMachinery(rec),
+      tasks: (Array.isArray(rec.tasks) ? rec.tasks : []).map(normalizeTask),
+      areaStatus: Object.assign({}, rec.areaStatus && typeof rec.areaStatus === 'object' ? rec.areaStatus : {}),
+      works: (Array.isArray(rec.works) ? rec.works : []).map(migrateWork)
+    };
+    delete out.labor;
+    delete out.machines;
+    return out;
+  };
 
   const records = (Array.isArray(d.records) ? d.records : []).map(migrateRecord);
   const drafts = {};
@@ -183,7 +303,8 @@ let state = {
   baseInstalled: new Map(),
   pending: null,
   lastOutput: '',
-  dirty: false
+  dirty: false,
+  copiedFrom: ''
 };
 let draftTimer = null;
 
@@ -336,95 +457,211 @@ function progressForArea(area, baseMap, extraCodes = []) {
 
 /* ================= 人工 / 机具 / 文本生成 ================= */
 
-function blankLabor() {
+/* ---------- 人工（人数快录） ---------- */
+
+function blankManpower(tradeNames = DEFAULT_TRADES) {
   return {
-    main: { cn: 0, pk: 0, ag: 0, otPeople: 0, otHours: 0 },
-    rig: { cn: 0, pk: 0, ag: 0, otPeople: 0, otHours: 0 }
+    amTotal: 0,
+    pmTotal: 0,
+    otPersons: 0,
+    otHours: 0,
+    trades: (tradeNames || []).map(name => ({ name, count: 0 }))
   };
 }
 
-function normalizeLabor(l) {
-  const b = blankLabor();
-  for (const g of ['main', 'rig']) {
-    for (const k of ['cn', 'pk', 'ag', 'otPeople', 'otHours']) {
-      b[g][k] = num(l && l[g] ? l[g][k] : 0);
+function normalizeManpower(m, tradeNames = null) {
+  const b = blankManpower(tradeNames || []);
+  if (!m || typeof m !== 'object') return b;
+  b.amTotal = num(m.amTotal);
+  b.pmTotal = num(m.pmTotal);
+  b.otPersons = num(m.otPersons);
+  b.otHours = num(m.otHours);
+  const seen = new Map();
+  for (const t of (Array.isArray(m.trades) ? m.trades : [])) {
+    if (!t) continue;
+    const name = String(t.name || '').trim();
+    if (!name) continue;
+    seen.set(name, (seen.get(name) || 0) + num(t.count));
+  }
+  if (tradeNames && tradeNames.length) {
+    b.trades = tradeNames.map(name => ({ name, count: seen.get(name) || 0 }));
+    for (const [name, count] of seen) {
+      if (!tradeNames.includes(name)) b.trades.push({ name, count });
     }
+  } else {
+    b.trades = [...seen].map(([name, count]) => ({ name, count }));
   }
   return b;
 }
 
-function laborGroupPeople(g) {
-  return num(g.cn) + num(g.pk) + num(g.ag);
+function manpowerTotals(m) {
+  const M = normalizeManpower(m || {});
+  const people = Math.max(M.amTotal, M.pmTotal);
+  return {
+    am: M.amTotal, pm: M.pmTotal, ot: M.otPersons,
+    people, workHours: people * 8 + M.otPersons * 4
+  };
 }
 
-function laborGroupOvertimePeople(g) {
-  return Math.min(num(g.otPeople), laborGroupPeople(g));
-}
-
-function laborTotals(l) {
-  const L = normalizeLabor(l);
-  const cn = L.main.cn + L.rig.cn;
-  const pk = L.main.pk + L.rig.pk;
-  const ag = L.main.ag + L.rig.ag;
-  const ot = laborGroupOvertimePeople(L.main) * L.main.otHours +
-    laborGroupOvertimePeople(L.rig) * L.rig.otHours;
-  const people = cn + pk + ag;
-  return { cn, pk, ag, people, ot, workHours: people * 8 + ot };
-}
-
-function laborGroupLine(label, g) {
-  const people = laborGroupPeople(g);
-  if (people <= 0) return '';
-  const parts = [];
-  if (num(g.cn) > 0) parts.push(`中方${fmtNum(g.cn)}人`);
-  if (num(g.pk) > 0) parts.push(`巴工${fmtNum(g.pk)}人`);
-  if (num(g.ag) > 0) parts.push(`阿工${fmtNum(g.ag)}人`);
-  let s = `${label}${parts.join('、')}`;
-  const otPeople = laborGroupOvertimePeople(g);
-  const otHours = num(g.otHours);
-  if (otPeople > 0 && otHours > 0) {
-    s += otPeople >= people
-      ? `（全员加班${fmtNum(otHours)}小时）`
-      : `（加班${fmtNum(otPeople)}人×${fmtNum(otHours)}小时）`;
-  }
-  return s;
-}
-
-function laborText(l) {
-  const L = normalizeLabor(l);
+function manpowerText(m) {
+  const M = normalizeManpower(m || {});
+  const t = manpowerTotals(M);
   const lines = [];
-  const mainLine = laborGroupLine('主体：', L.main);
-  if (mainLine) lines.push(mainLine);
-  const rigLine = laborGroupLine('起重：', L.rig);
-  if (rigLine) lines.push(rigLine);
+  const parts = [];
+  if (t.am > 0) parts.push(`上午${fmtNum(t.am)}人`);
+  if (t.pm > 0) parts.push(`下午${fmtNum(t.pm)}人`);
+  if (parts.length) {
+    let s = parts.join('，');
+    if (t.ot > 0) s += `（中午加班${fmtNum(t.ot)}人）`;
+    lines.push(s);
+  } else if (t.ot > 0) {
+    lines.push(`中午加班${fmtNum(t.ot)}人`);
+  }
+  const tradeParts = M.trades.filter(x => x.count > 0).map(x => `${x.name}${fmtNum(x.count)}人`);
+  if (tradeParts.length) lines.push(tradeParts.join('，'));
   return lines.length ? lines.join('\n') : '无。';
+}
+
+// 旧版 labor（主体/起重 × 中方/巴工/阿工）转新版 manpower，仅用于兼容旧数据
+function legacyLaborToManpower(l) {
+  const g = x => {
+    const cn = num(x && x.cn);
+    const pk = num(x && x.pk);
+    const ag = num(x && x.ag);
+    return { cn, pk, ag, people: cn + pk + ag, otPeople: Math.min(num(x && x.otPeople), cn + pk + ag), otHours: num(x && x.otHours) };
+  };
+  const m = g(l && l.main);
+  const r = g(l && l.rig);
+  const total = m.people + r.people;
+  const trades = [];
+  const push = (name, count) => { if (count > 0) trades.push({ name, count }); };
+  push('中方', m.cn + r.cn);
+  push('巴工', m.pk + r.pk);
+  push('阿工', m.ag + r.ag);
+  push('起重', r.people);
+  return {
+    amTotal: total,
+    pmTotal: total,
+    otPersons: Math.min(total, m.otPeople + r.otPeople),
+    otHours: Math.max(m.otHours, r.otHours),
+    trades
+  };
+}
+
+/* ---------- 机具 ---------- */
+
+function normalizeMachinery(list) {
+  return (Array.isArray(list) ? list : []).map(m => ({
+    name: String((m && m.name) || '').trim(),
+    count: m && m.count != null ? num(m.count) : num(m && m.qty),
+    unit: String((m && m.unit) || '辆').trim() || '辆',
+    hours: num(m && m.hours)
+  })).filter(m => m.name || m.count > 0);
 }
 
 function machineryText(list) {
   const parts = (list || [])
-    .filter(m => m && String(m.name || '').trim() && num(m.qty) > 0)
-    .map(m => `${String(m.name).trim()}${fmtNum(m.qty)}${m.unit || '辆'}`);
+    .filter(m => m && String(m.name || '').trim() && num(m.count != null ? m.count : m.qty) > 0)
+    .map(m => {
+      const count = num(m.count != null ? m.count : m.qty);
+      const unit = m.unit || '辆';
+      const hours = num(m.hours);
+      return `${String(m.name).trim()}${fmtNum(count)}${unit}${hours > 0 ? ' ' + fmtNum(hours) + '小时' : ''}`;
+    });
   return parts.length ? parts.join('，') : '无。';
 }
 
+/* ---------- 任务类型库 / 机具模板 ---------- */
+
+function taskCatalog() {
+  const list = db && db.settings && db.settings.taskCatalog;
+  return Array.isArray(list) && list.length ? list : DEFAULT_TASK_CATALOG;
+}
+
+function machineCatalog() {
+  const list = db && db.settings && db.settings.machineCatalog;
+  return Array.isArray(list) && list.length ? list : DEFAULT_MACHINE_CATALOG;
+}
+
+function taskTypeByKey(key) {
+  return taskCatalog().find(t => t.key === key) || null;
+}
+
+function normalizeTask(t) {
+  const src = t || {};
+  let issue = '';
+  if (typeof src.issue === 'string') issue = src.issue;
+  else if (src.issue && typeof src.issue === 'object') issue = [src.issue.reason, src.issue.text].filter(Boolean).join(' ');
+  return {
+    id: String(src.id || uid('tk')),
+    typeKey: String(src.typeKey || src.type || 'other'),
+    area: String(src.area || ''),
+    axis: String(src.axis || ''),
+    desc: String(src.desc || ''),
+    qty: num(src.qty),
+    unit: String(src.unit || ''),
+    persons: num(src.persons),
+    status: ['done', 'partial', 'blocked'].includes(src.status) ? src.status : 'done',
+    issue: String(issue || '').trim(),
+    planInclude: src.planInclude !== false
+  };
+}
+
+function taskSentence(task) {
+  const def = taskTypeByKey(task.typeKey);
+  const typeName = def ? def.name : '其他';
+  const vals = {
+    area: String(task.area || '').trim(),
+    axis: String(task.axis || '').trim(),
+    desc: String(task.desc || '').trim(),
+    type: typeName,
+    qty: num(task.qty) > 0 ? fmtNum(task.qty) : '',
+    unit: String(task.unit || (def && def.unit) || '').trim(),
+    persons: num(task.persons) > 0 ? `（${fmtNum(task.persons)}人）` : '',
+    note: String(task.issue || '').trim() ? `（${String(task.issue).trim()}）` : ''
+  };
+  let tpl = String((def && def.template) || '{area} {axis} {desc}{type} {qty}{unit}{persons}').trim();
+  if (!vals.qty) tpl = tpl.replace(/\{qty\}\s*\{unit\}/g, '').replace(/\{unit\}/g, '');
+  let s = tpl.replace(/\{(area|axis|desc|type|qty|unit|persons|note)\}/g, (_, k) => vals[k] || '');
+  s = s.replace(/\s+/g, ' ').trim();
+  if (!s) s = [vals.area, vals.axis, vals.desc, typeName, vals.qty + vals.unit].filter(Boolean).join(' ');
+  return s;
+}
+
+function taskStatusSuffix(status, issue) {
+  const reason = String(issue || '').trim();
+  if (status === 'blocked') return `（${reason ? reason + '，' : ''}未完成）`;
+  if (status === 'partial') return `（${reason ? reason + '，' : ''}部分完成）`;
+  return '';
+}
+
+function taskReportSentence(task) {
+  return taskSentence(task) + taskStatusSuffix(task.status, task.issue);
+}
+
+function taskHasContent(t) {
+  return !!(String((t && t.area) || '').trim() || String((t && t.axis) || '').trim() ||
+    String((t && t.desc) || '').trim() || num(t && t.qty) > 0 || num(t && t.persons) > 0 ||
+    String((t && t.issue) || '').trim());
+}
+
 function recordToForm(rec) {
-  const base = {
+  return {
     date: rec.date,
-    team: rec.team || db.settings.team,
-    plan: rec.plan || '',
-    labor: normalizeLabor(rec.labor),
-    machines: (rec.machines || []).map(m => ({
-      name: m && m.name ? String(m.name) : '',
-      qty: Number(m && m.qty) || 0,
-      unit: (m && m.unit) || '辆'
-    })),
+    team: rec.team || db.settings.team || '',
+    plan: typeof rec.plan === 'string' ? rec.plan : '',
+    manpower: normalizeManpower(rec.manpower || legacyLaborToManpower(rec.labor), db.settings.trades),
+    machinery: normalizeMachinery(rec.machinery || ((rec.machines || []).map(m => ({
+      name: m && m.name, count: m && m.qty, unit: m && m.unit, hours: 0
+    })))),
+    tasks: (Array.isArray(rec.tasks) ? rec.tasks : []).map(normalizeTask),
+    areaStatus: Object.assign({}, rec.areaStatus && typeof rec.areaStatus === 'object' ? rec.areaStatus : {}),
     works: (rec.works || []).map(w => {
       const area = areaById(w.areaId);
       const codes = area ? selectedEntries(area, w.codes || []).flatMap(e => Array(e.count).fill(e.it.code)) : [];
       return { areaId: w.areaId || '', desc: w.desc || '', codes };
     })
   };
-  return base;
 }
 
 function cloneForm(f) {
@@ -432,11 +669,16 @@ function cloneForm(f) {
     date: f.date,
     team: f.team,
     plan: f.plan || '',
-    labor: {
-      main: { ...f.labor.main },
-      rig: { ...f.labor.rig }
+    manpower: {
+      amTotal: f.manpower.amTotal,
+      pmTotal: f.manpower.pmTotal,
+      otPersons: f.manpower.otPersons,
+      otHours: f.manpower.otHours || 0,
+      trades: f.manpower.trades.map(t => ({ ...t }))
     },
-    machines: f.machines.map(m => ({ ...m })),
+    machinery: f.machinery.map(m => ({ ...m })),
+    tasks: f.tasks.map(t => ({ ...t })),
+    areaStatus: { ...f.areaStatus },
     works: f.works.map(w => ({ areaId: w.areaId, desc: w.desc, codes: [...w.codes] }))
   };
 }
@@ -457,8 +699,10 @@ function newForm(date) {
     date,
     team: db.settings.team || '',
     plan: '',
-    labor: blankLabor(),
-    machines: [],
+    manpower: blankManpower(db.settings.trades),
+    machinery: [],
+    tasks: [],
+    areaStatus: {},
     works: areaId ? [{ areaId, desc: '', codes: [] }] : []
   };
 }
@@ -531,11 +775,17 @@ function reportGroupLines(area, entries) {
 function buildReportText(rec) {
   const base = computeInstalledMap(rec.id);
   const team = String(rec.team || db.settings.team || '').trim();
-  const labor = laborText(rec.labor);
-  const machinery = machineryText(rec.machines);
+  const labor = manpowerText(rec.manpower || legacyLaborToManpower(rec.labor));
+  const machinery = machineryText(rec.machinery || []);
   const workBlocks = [];
   const areaExtras = new Map();
   let workNo = 0;
+
+  for (const t of (rec.tasks || [])) {
+    if (!taskHasContent(t)) continue;
+    workNo += 1;
+    workBlocks.push(`${workNo}. ${taskReportSentence(t)}`);
+  }
 
   for (const w of rec.works || []) {
     const area = areaById(w.areaId);
@@ -572,6 +822,10 @@ function buildReportText(rec) {
   }
   const cumulative = cumParts.length ? cumParts.join('；') + '。' : '无。';
 
+  const issueArr = issueLinesForRecord(rec);
+  const issues = issueArr.length ? issueArr.join('\n') : '无。';
+  const plan = planTextForReport(rec);
+
   const template = db.settings.template || DEFAULT_TEMPLATE;
   const map = {
     team,
@@ -579,10 +833,11 @@ function buildReportText(rec) {
     labor,
     machinery,
     work,
-    plan: String(rec.plan || '').trim() || '暂无。',
+    issues,
+    plan,
     cumulative
   };
-  return template.replace(/\{(team|date|labor|machinery|work|plan|cumulative)\}/g, (_, k) => map[k] ?? '');
+  return template.replace(/\{(team|date|labor|machinery|work|issues|plan|cumulative)\}/g, (_, k) => map[k] ?? '');
 }
 
 /* ================= 今日表单 ================= */
@@ -628,6 +883,13 @@ function scheduleDraft() {
   draftTimer = setTimeout(savingDraftNow, 350);
 }
 
+function prevRecord(date) {
+  const recs = db.records.filter(r => String(r.date) < String(date))
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)) ||
+      String(a.updatedAt || 0).localeCompare(String(b.updatedAt || 0)));
+  return recs.length ? recs[recs.length - 1] : null;
+}
+
 function loadToday(date) {
   clearTimeout(draftTimer);
   const rec = db.records.find(r => r.date === date);
@@ -637,6 +899,7 @@ function loadToday(date) {
     useDraft = true;
   }
 
+  state.copiedFrom = '';
   if (useDraft) {
     const merged = {
       ...draft,
@@ -647,6 +910,12 @@ function loadToday(date) {
     state.form = recordToForm(rec);
   } else {
     state.form = newForm(date);
+    const prev = prevRecord(date);
+    if (prev) {
+      state.form.manpower = normalizeManpower(prev.manpower || legacyLaborToManpower(prev.labor), db.settings.trades);
+      state.form.machinery = normalizeMachinery(prev.machinery || []).map(m => ({ ...m }));
+      state.copiedFrom = prev.date;
+    }
   }
 
   state.editingId = rec ? rec.id : null;
@@ -677,60 +946,310 @@ function refreshTodayUI() {
   const planInput = $('#planInput');
   if (planInput) planInput.value = f.plan || '';
 
-  $$('[data-labor]').forEach(inp => {
-    const [g, k] = inp.dataset.labor.split('.');
-    const v = f.labor && f.labor[g] ? f.labor[g][k] : 0;
+  $$('[data-mp]').forEach(inp => {
+    const v = f.manpower[inp.dataset.mp];
     inp.value = v ? v : '';
   });
 
+  renderTradeInputs();
   updateLaborSummary();
   renderMachineList();
+  renderTaskTypeQuick();
+  renderTaskList();
   renderWorkList();
+  renderDerived();
   updateHeaderTitle();
+}
+
+function tradeNamesForForm() {
+  const names = [];
+  for (const n of (db.settings.trades || [])) if (n && !names.includes(n)) names.push(n);
+  for (const t of (state.form.manpower.trades || [])) if (t && t.name && !names.includes(t.name)) names.push(t.name);
+  return names;
+}
+
+function renderTradeInputs() {
+  const wrap = $('#tradeInputs');
+  if (!wrap || !state.form) return;
+  const map = new Map((state.form.manpower.trades || []).map(t => [t.name, t.count]));
+  wrap.innerHTML = tradeNamesForForm().map(name =>
+    `<label class="num-field trade-field"><span class="num-label">${esc(name)}</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-trade="${esc(name)}" value="${map.get(name) ? map.get(name) : ''}" placeholder="0"><em>人</em></span></label>`
+  ).join('');
 }
 
 function updateLaborSummary() {
   const el = $('#laborSummary');
   if (!el || !state.form) return;
-  const t = laborTotals(state.form.labor);
+  const M = state.form.manpower;
+  const t = manpowerTotals(M);
+  const tradeSum = M.trades.filter(x => x.count > 0).map(x => `${esc(x.name)}${fmtNum(x.count)}`).join(' · ');
   el.innerHTML =
-    `<span>合计 <b>${fmtNum(t.people)}</b> 人</span>` +
-    `<span>中方 ${fmtNum(t.cn)} · 巴工 ${fmtNum(t.pk)} · 阿工 ${fmtNum(t.ag)}</span>` +
-    `<span>加班 <b>${fmtNum(t.ot)}</b> 人·时</span>` +
-    `<span>按 8h/人 折合约 ${fmtNum(t.workHours)} 工时</span>`;
+    `<span>上午 ${fmtNum(t.am)} 人 · 下午 ${fmtNum(t.pm)} 人 · 中午加班 ${fmtNum(t.ot)} 人</span>` +
+    (tradeSum ? `<span>工种：${tradeSum} 人</span>` : '') +
+    (state.copiedFrom ? `<span class="warn">已复制 ${fmtDateDot(state.copiedFrom)} 的人工与机具，请按今天修改</span>` : '');
 }
 
 function renderMachineList() {
   const wrap = $('#machineList');
+  const dl = $('#machineOptions');
+  const quick = $('#machineQuick');
   if (!wrap || !state.form) return;
-  if (!state.form.machines.length) {
+  const catalog = machineCatalog();
+  if (dl) dl.innerHTML = [...new Set(catalog.map(m => m.name))].map(n => `<option value="${esc(n)}"></option>`).join('');
+  if (quick) quick.innerHTML = catalog.map(m => `<button type="button" class="quick-chip" data-machine="${esc(m.name)}">${esc(m.name)}</button>`).join('');
+  if (!state.form.machinery.length) {
     wrap.innerHTML = '<div class="empty-tip">暂无，点下方快捷按钮添加</div>';
     return;
   }
-  wrap.innerHTML = state.form.machines.map((m, i) => `
-    <div class="machine-row" data-idx="${i}">
+  const units = ['辆', '台', '套', '个', '件', '组'];
+  wrap.innerHTML = state.form.machinery.map((m, i) => {
+    const unit = m.unit || '辆';
+    const unitList = units.includes(unit) ? units : units.concat([unit]);
+    return `<div class="machine-row" data-idx="${i}">
       <input type="text" list="machineOptions" value="${esc(m.name)}" placeholder="机具名称" data-mfield="name">
-      <input type="number" inputmode="numeric" min="0" step="1" value="${m.qty ? esc(m.qty) : ''}" placeholder="数量" data-mfield="qty">
-      <select data-mfield="unit">${['辆', '台', '套', '个', '件'].map(u => `<option ${m.unit === u ? 'selected' : ''}>${u}</option>`).join('')}</select>
+      <input type="number" inputmode="decimal" min="0" step="1" value="${m.count ? esc(m.count) : ''}" placeholder="数量" data-mfield="count">
+      <select data-mfield="unit">${unitList.map(u => `<option ${unit === u ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select>
+      <input type="number" inputmode="decimal" min="0" step="0.5" value="${m.hours ? esc(m.hours) : ''}" placeholder="小时" data-mfield="hours">
       <button type="button" class="icon-btn" data-mdel="${i}" aria-label="删除机具">×</button>
-    </div>
-  `).join('');
+    </div>`;
+  }).join('');
 }
 
-function addMachine(name = '', qty = 0) {
+function addMachine(name = '', count = 0) {
   if (!state.form) return;
+  const def = name ? machineCatalog().find(m => m.name === name) : null;
   if (name) {
-    const found = state.form.machines.find(m => String(m.name || '').trim() === name);
+    const found = state.form.machinery.find(m => String(m.name || '').trim() === name);
     if (found) {
-      found.qty = num(found.qty) + (qty || 1);
+      found.count = num(found.count) + (count || 1);
       renderMachineList();
       scheduleDraft();
       return;
     }
   }
-  state.form.machines.push({ name, qty, unit: '辆' });
+  state.form.machinery.push({ name, count, unit: def ? def.unit : '辆', hours: def ? def.hours : 0 });
   renderMachineList();
   scheduleDraft();
+}
+
+/* ---------- 任务（组对/安装/螺栓...） ---------- */
+
+function renderTaskTypeQuick() {
+  const wrap = $('#taskTypeQuick');
+  if (!wrap) return;
+  wrap.innerHTML = taskCatalog().map(t => `<button type="button" class="type-chip" data-add-type="${esc(t.key)}">＋ ${esc(t.name)}</button>`).join('');
+}
+
+function unitOptions(selected) {
+  const units = [...(db.settings.units || DEFAULT_UNITS)];
+  if (selected && !units.includes(selected)) units.push(selected);
+  return units.map(u => `<option ${selected === u ? 'selected' : ''}>${esc(u)}</option>`).join('');
+}
+
+function taskCardHTML(t, i) {
+  const def = taskTypeByKey(t.typeKey);
+  const typeOpts = taskCatalog().map(x => `<option value="${esc(x.key)}" ${x.key === t.typeKey ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  const statusOpts = TASK_STATUS_OPTIONS.map(x => `<option value="${x.value}" ${x.value === t.status ? 'selected' : ''}>${esc(x.label)}</option>`).join('');
+  return `<div class="task-card" data-idx="${i}">
+    <div class="task-head">
+      <select data-tf="typeKey" aria-label="任务类型">${typeOpts}</select>
+      <button type="button" class="icon-btn" data-tdel="${i}" aria-label="删除任务">×</button>
+    </div>
+    <div class="task-grid">
+      <label><span>区域</span><input type="text" data-tf="area" value="${esc(t.area)}" placeholder="如 PR-12-M3"></label>
+      <label><span>轴线</span><input type="text" data-tf="axis" value="${esc(t.axis)}" placeholder="如 12-13轴"></label>
+      <label class="wide"><span>内容</span><input type="text" data-tf="desc" value="${esc(t.desc)}" placeholder="如 横梁 / 斜撑 / 倒运"></label>
+      <label><span>数量</span><input type="number" inputmode="decimal" min="0" step="1" data-tf="qty" value="${t.qty ? esc(t.qty) : ''}" placeholder="0"></label>
+      <label><span>单位</span><select data-tf="unit">${unitOptions(t.unit || (def && def.unit) || '件')}</select></label>
+      <label><span>人数</span><input type="number" inputmode="numeric" min="0" step="1" data-tf="persons" value="${t.persons ? esc(t.persons) : ''}" placeholder="0"></label>
+    </div>
+    <div class="task-status-row">
+      <label><span>状态</span><select data-tf="status">${statusOpts}</select></label>
+      ${t.status !== 'done' ? `<label class="task-issue"><span>原因</span><input type="text" data-tf="issue" value="${esc(t.issue)}" placeholder="如 待材料 / 与土建冲突"></label>` : ''}
+    </div>
+    <div class="task-preview" data-tpreview>${esc(taskReportSentence(t))}</div>
+  </div>`;
+}
+
+function renderTaskList() {
+  const wrap = $('#taskList');
+  if (!wrap || !state.form) return;
+  if (!state.form.tasks.length) {
+    wrap.innerHTML = '<div class="empty-tip">暂无任务，点上方类型按钮添加（组对、安装、螺栓紧固、倒运…）。</div>';
+    return;
+  }
+  wrap.innerHTML = state.form.tasks.map((t, i) => taskCardHTML(t, i)).join('');
+}
+
+function addTaskOfType(key) {
+  if (!state.form) return;
+  const def = taskTypeByKey(key) || { unit: '件' };
+  const task = normalizeTask({ typeKey: key, unit: def.unit || '件' });
+  state.form.tasks.push(task);
+  renderTaskList();
+  renderDerived();
+  scheduleDraft();
+  const cards = $$('#taskList .task-card');
+  if (cards.length) cards[cards.length - 1].scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function updateTaskPreview(i) {
+  const t = state.form.tasks[i];
+  if (!t) return;
+  const card = document.querySelector(`#taskList .task-card[data-idx="${i}"]`);
+  if (!card) return;
+  const pv = card.querySelector('[data-tpreview]');
+  if (pv) pv.textContent = taskReportSentence(t);
+}
+
+/* ---------- 问题与报验 / 吨位 / 明日安排 ---------- */
+
+function issueLinesForForm(f) {
+  const lines = [];
+  for (const t of (f.tasks || [])) {
+    if (t.status && t.status !== 'done') lines.push(taskReportSentence(t));
+  }
+  for (const [areaId, status] of Object.entries(f.areaStatus || {})) {
+    if (status !== 'pending_inspection') continue;
+    const area = areaById(areaId);
+    if (area) lines.push(`${area.name}：安装完成待报验`);
+  }
+  return lines;
+}
+
+function issueLinesForRecord(rec) {
+  return issueLinesForForm({ tasks: rec.tasks || [], areaStatus: rec.areaStatus || {} });
+}
+
+function planTextForReport(rec) {
+  const lines = [];
+  for (const l of String(rec.plan || '').split(/\r?\n/)) {
+    const s = l.trim();
+    if (s) lines.push(s);
+  }
+  for (const t of (rec.tasks || [])) {
+    if (t.status === 'done' || t.planInclude === false) continue;
+    const s = taskSentence(t);
+    if (s && !lines.includes(s)) lines.push(s);
+  }
+  return lines.length ? lines.join('\n') : '暂无。';
+}
+
+function renderIssues() {
+  const el = $('#issueList');
+  if (!el || !state.form) return;
+  const lines = issueLinesForForm(state.form);
+  el.innerHTML = lines.length
+    ? `<ul class="issue-list">${lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>`
+    : '<div class="empty-tip">暂无问题与报验</div>';
+}
+
+function renderTonnage() {
+  const el = $('#tonnageList');
+  if (!el || !state.form) return;
+  if (!db.areas.length) {
+    el.innerHTML = '<div class="empty-tip">还没有图纸清单，导入安装图 PDF 后自动计算区域吨位。</div>';
+    return;
+  }
+  const f = state.form;
+  const base = state.baseInstalled || new Map();
+  const extraByArea = new Map();
+  for (const w of f.works || []) {
+    if (!w.areaId) continue;
+    if (!extraByArea.has(w.areaId)) extraByArea.set(w.areaId, []);
+    extraByArea.get(w.areaId).push(...(w.codes || []));
+  }
+  el.innerHTML = db.areas.map(area => {
+    const extra = extraByArea.get(area.id) || [];
+    const baseP = progressForArea(area, base, []);
+    const cumP = progressForArea(area, base, extra);
+    const todayKg = Math.max(0, cumP.doneWeight - baseP.doneWeight);
+    const cumTon = cumP.doneWeight / 1000;
+    const autoPlan = areaTotals(area).weight / 1000;
+    const hasOverride = area.planTons != null && area.planTons !== '' && Number.isFinite(Number(area.planTons));
+    const planTon = hasOverride ? Number(area.planTons) : autoPlan;
+    const statusVal = f.areaStatus[area.id] || '';
+    const statusOpts = ['<option value="">状态</option>'].concat(
+      AREA_STATUS_OPTIONS.map(o => `<option value="${o.value}" ${statusVal === o.value ? 'selected' : ''}>${o.label}</option>`)
+    ).join('');
+    return `<div class="ton-row" data-area-id="${esc(area.id)}">
+      <div class="ton-head">
+        <b>${esc(shortAreaName(area.name))}</b>
+        <select data-area-status="${esc(area.id)}" aria-label="区域状态">${statusOpts}</select>
+      </div>
+      <div class="ton-line">
+        今日 <b>${fmtTon(todayKg / 1000)}</b> t · 累计 <b>${fmtTon(cumTon)}</b> / 计划
+        <input type="number" inputmode="decimal" min="0" step="0.01" data-area-plan="${esc(area.id)}" value="${hasOverride ? esc(fmtTon(area.planTons)) : ''}" placeholder="${fmtTon(autoPlan)}" aria-label="计划吨位"> t（${pctText(cumTon, planTon)}%）
+      </div>
+      <div class="bar"><i style="width:${pctNum(cumTon, planTon).toFixed(1)}%"></i></div>
+    </div>`;
+  }).join('');
+}
+
+function renderAutoPlan() {
+  const el = $('#autoPlanList');
+  if (!el || !state.form) return;
+  const items = [];
+  state.form.tasks.forEach((t, idx) => {
+    if (t.status !== 'done') items.push({ t, idx });
+  });
+  el.innerHTML = items.length ? items.map(({ t, idx }) =>
+    `<label class="auto-plan-item"><input type="checkbox" data-task-idx="${idx}" ${t.planInclude !== false ? 'checked' : ''}><span>${esc(taskSentence(t))}</span></label>`
+  ).join('') : '';
+}
+
+function renderYesterdayTodo() {
+  const card = $('#yesterdayCard');
+  const list = $('#yesterdayList');
+  const from = $('#yesterdayFrom');
+  if (!card || !state.form) return;
+  const hasRec = db.records.some(r => r.date === state.form.date);
+  const prev = prevRecord(state.form.date);
+  if (hasRec || !prev) { card.hidden = true; return; }
+  const text = planTextForReport(prev);
+  if (!text || text === '暂无。') { card.hidden = true; return; }
+  card.hidden = false;
+  if (from) from.textContent = `来自 ${fmtDateDot(prev.date)} 的计划`;
+  if (list) list.innerHTML = text.split('\n').map(l => `<li>${esc(l)}</li>`).join('');
+}
+
+function updateBomBadge() {
+  const el = $('#bomBadge');
+  if (!el || !state.form) return;
+  let n = 0;
+  for (const w of state.form.works || []) n += (w.codes || []).length;
+  el.textContent = `${n} 件`;
+}
+
+function renderDerived() {
+  if (!state.form) return;
+  renderIssues();
+  renderTonnage();
+  renderAutoPlan();
+  renderYesterdayTodo();
+  updateBomBadge();
+}
+
+function copyPrevDay(silent = false) {
+  if (!state.form) return false;
+  const prev = prevRecord(state.form.date);
+  if (!prev) {
+    if (!silent) toast('没有上一天的记录可复制');
+    return false;
+  }
+  state.form.manpower = normalizeManpower(prev.manpower || legacyLaborToManpower(prev.labor), db.settings.trades);
+  state.form.machinery = normalizeMachinery(prev.machinery || []).map(m => ({ ...m }));
+  state.copiedFrom = prev.date;
+  $$('[data-mp]').forEach(inp => {
+    const v = state.form.manpower[inp.dataset.mp];
+    inp.value = v ? v : '';
+  });
+  renderTradeInputs();
+  updateLaborSummary();
+  renderMachineList();
+  scheduleDraft();
+  if (!silent) toast(`已复制 ${fmtDateDot(prev.date)} 的人工与机具`);
+  return true;
 }
 
 /* ---------- 工作区域块 ---------- */
@@ -823,6 +1342,8 @@ function renderWorkList() {
   }
   wrap.innerHTML = state.form.works.map((w, i) => workBlockHTML(w, i)).join('');
   state.form.works.forEach((_, i) => updateWorkMeta(i));
+  renderTonnage();
+  updateBomBadge();
 }
 
 function updateWorkMeta(i) {
@@ -863,8 +1384,10 @@ function updateWorkMeta(i) {
 
 function clearLaborSection() {
   if (!state.form) return;
-  state.form.labor = blankLabor();
-  $$('[data-labor]').forEach(inp => { inp.value = ''; });
+  state.form.manpower = blankManpower(db.settings.trades);
+  state.copiedFrom = '';
+  $$('[data-mp]').forEach(inp => { inp.value = ''; });
+  renderTradeInputs();
   updateLaborSummary();
   scheduleDraft();
   toast('已清空人工');
@@ -872,8 +1395,8 @@ function clearLaborSection() {
 
 function clearMachineSection() {
   if (!state.form) return;
-  if (!state.form.machines.length) { toast('机具已是空的'); return; }
-  state.form.machines = [];
+  if (!state.form.machinery.length) { toast('机具已是空的'); return; }
+  state.form.machinery = [];
   renderMachineList();
   scheduleDraft();
   toast('已清空机具');
@@ -901,6 +1424,8 @@ function renderChipsFor(i) {
   if (chips) chips.innerHTML = chipsHTML(w, i, areaById(w.areaId));
   updateWorkMeta(i);
   applyChipFilter(i);
+  renderTonnage();
+  updateBomBadge();
 }
 
 function applyChipFilter(i) {
@@ -997,15 +1522,29 @@ function formToRecord() {
     if (!codes.length && !desc) continue;
     works.push({ areaId: w.areaId, desc, codes });
   }
+  const tasks = (f.tasks || []).filter(taskHasContent).map(t => normalizeTask(t));
+  const areaStatus = {};
+  for (const [id, st] of Object.entries(f.areaStatus || {})) {
+    if (id && ['installing', 'pending_inspection', 'accepted'].includes(st)) areaStatus[id] = st;
+  }
+  const mp = normalizeManpower(f.manpower, db.settings.trades);
   return {
     id: existing ? existing.id : uid('rec'),
     date: f.date,
     team: String(f.team || db.settings.team || '').trim(),
     plan: String(f.plan || '').trim(),
-    labor: normalizeLabor(f.labor),
-    machines: f.machines
-      .filter(m => m && String(m.name || '').trim() && num(m.qty) > 0)
-      .map(m => ({ name: String(m.name).trim(), qty: num(m.qty), unit: m.unit || '辆' })),
+    manpower: {
+      amTotal: mp.amTotal,
+      pmTotal: mp.pmTotal,
+      otPersons: mp.otPersons,
+      otHours: mp.otHours,
+      trades: mp.trades.filter(x => x.count > 0)
+    },
+    machinery: (f.machinery || [])
+      .filter(m => m && String(m.name || '').trim() && num(m.count) > 0)
+      .map(m => ({ name: String(m.name).trim(), count: num(m.count), unit: m.unit || '辆', hours: num(m.hours) })),
+    tasks,
+    areaStatus,
     works,
     createdAt: existing ? (existing.createdAt || now) : now,
     updatedAt: now
@@ -1020,7 +1559,8 @@ function generateFromForm() {
     return;
   }
   const rec = formToRecord();
-  if (!rec.works.length && laborTotals(rec.labor).people === 0 && !rec.machines.length) {
+  const mt = manpowerTotals(rec.manpower);
+  if (!rec.works.length && !rec.tasks.length && !rec.machinery.length && !Object.keys(rec.areaStatus).length && mt.people === 0 && !rec.plan) {
     toast('还没有填写任何内容');
     return;
   }
@@ -1036,6 +1576,7 @@ function generateFromForm() {
   state.editingId = rec.id;
   state.baseInstalled = computeInstalledMap(rec.id);
   state.dirty = false;
+  state.copiedFrom = '';
   refreshTodayUI();
 
   const text = buildReportText(rec);
@@ -1117,7 +1658,7 @@ function weeklyStats() {
   let newQty = 0;
   let newWeight = 0;
   let peopleDays = 0;
-  let otHours = 0;
+  let otPeople = 0;
   let recordCount = 0;
 
   for (const rec of recs) {
@@ -1142,16 +1683,19 @@ function weeklyStats() {
     }
     if (inWeek) {
       recordCount += 1;
-      const t = laborTotals(rec.labor);
+      const t = manpowerTotals(rec.manpower || legacyLaborToManpower(rec.labor));
       peopleDays += t.people;
-      otHours += t.ot;
+      otPeople += t.ot;
     }
   }
-  return { start, end, recordCount, newCodes, newQty, newWeight: round2(newWeight), peopleDays, otHours };
+  return { start, end, recordCount, newCodes, newQty, newWeight: round2(newWeight), peopleDays, otPeople };
 }
 
 function recordBrief(rec) {
   const parts = [];
+  for (const t of (rec.tasks || [])) {
+    if (taskHasContent(t)) parts.push(taskReportSentence(t));
+  }
   for (const w of rec.works || []) {
     const area = areaById(w.areaId);
     if (!area) continue;
@@ -1167,9 +1711,10 @@ function recordBrief(rec) {
     }
   }
   let s = parts.length ? parts.join('；') : '无工程量';
-  const lt = laborTotals(rec.labor);
+  const lt = manpowerTotals(rec.manpower || legacyLaborToManpower(rec.labor));
   s += ` · 人工${fmtNum(lt.people)}人`;
-  if (lt.ot > 0) s += ` · 加班${fmtNum(lt.ot)}人·时`;
+  if (lt.ot > 0) s += ` · 中午加班${fmtNum(lt.ot)}人`;
+  if ((rec.machinery || []).length) s += ` · 机具${rec.machinery.length}项`;
   return s;
 }
 
@@ -1221,7 +1766,7 @@ function renderProgress() {
         <div class="stat"><b>${w.newCodes}</b><span>新完成编号（${w.recordCount} 天日报）</span></div>
         <div class="stat"><b>${fmtNum(w.newQty)} 件</b><span>折合工程量 ${fmtWeight(w.newWeight)} t</span></div>
         <div class="stat"><b>${fmtNum(w.peopleDays)} 人日</b><span>出勤人工</span></div>
-        <div class="stat"><b>${fmtNum(w.otHours)} 人·时</b><span>加班</span></div>
+        <div class="stat"><b>${fmtNum(w.otPeople)} 人</b><span>中午加班</span></div>
       </div>
     </div>
   `;
@@ -1298,7 +1843,7 @@ function renderAreas() {
     return `<div class="area-item">
       <div>
         <div class="area-name">${esc(area.name)}</div>
-        <div class="area-meta">${area.drawingNo ? esc(area.drawingNo) + ' · ' : ''}${t.codes} 个编号 · ${fmtNum(t.qty)} 件 · ${fmtWeight(t.weight)} kg</div>
+        <div class="area-meta">${area.drawingNo ? esc(area.drawingNo) + ' · ' : ''}${t.codes} 个编号 · ${fmtNum(t.qty)} 件 · ${fmtWeight(t.weight)} kg${area.planTons != null ? ' · 计划 ' + fmtTon(area.planTons) + ' t' : ''}</div>
       </div>
       <button type="button" class="btn small danger ghost" data-del-area="${esc(area.id)}">删除</button>
     </div>`;
@@ -1500,7 +2045,8 @@ async function exportBackup() {
   const status = $('#backupStatus');
   const data = {
     app: 'workload-daily',
-    version: 1,
+    version: DB_VERSION,
+    schemaVersion: DB_VERSION,
     exportedAt: new Date().toISOString(),
     settings: db.settings,
     areas: db.areas,
@@ -1589,7 +2135,63 @@ function syncSettingsUI() {
   const tplInput = $('#settingsTemplate');
   if (teamInput) teamInput.value = db.settings.team || '';
   if (tplInput) tplInput.value = db.settings.template || DEFAULT_TEMPLATE;
+  const trades = $('#settingsTrades');
+  if (trades) trades.value = (db.settings.trades || []).join('\n');
+  const machines = $('#settingsMachines');
+  if (machines) machines.value = machineCatalog().map(m => [m.name, m.unit, m.hours || ''].join(', ')).join('\n');
+  const units = $('#settingsUnits');
+  if (units) units.value = (db.settings.units || []).join('、');
+  renderTaskCatalogEditor(db.settings.taskCatalog || DEFAULT_TASK_CATALOG);
   updateHeaderTitle();
+}
+
+function taskTypeEditorRowHTML(t) {
+  const stages = TASK_STAGES.map(s => `<option value="${s.value}" ${s.value === (t.stage || 'none') ? 'selected' : ''}>${s.label}</option>`).join('');
+  return `<div class="tt-row" data-key="${esc(t.key || '')}">
+    <div class="tt-line">
+      <input type="text" data-tt="name" value="${esc(t.name || '')}" placeholder="类型名，如 安装">
+      <input type="text" data-tt="unit" value="${esc(t.unit || '')}" placeholder="单位">
+      <select data-tt="stage">${stages}</select>
+      <button type="button" class="icon-btn" data-tt-del aria-label="删除类型">×</button>
+    </div>
+    <input type="text" data-tt="template" value="${esc(t.template || '')}" placeholder="{area} {axis} {desc}{type} {qty}{unit}{persons}">
+  </div>`;
+}
+
+function renderTaskCatalogEditor(list) {
+  const wrap = $('#taskTypeSettings');
+  if (!wrap) return;
+  const arr = Array.isArray(list) && list.length ? list : DEFAULT_TASK_CATALOG;
+  wrap.innerHTML = arr.map(taskTypeEditorRowHTML).join('');
+}
+
+function collectTaskCatalogFromEditor() {
+  const rows = $$('#taskTypeSettings .tt-row');
+  const out = [];
+  for (const row of rows) {
+    const name = String((row.querySelector('[data-tt="name"]') || {}).value || '').trim();
+    if (!name) continue;
+    const unit = String((row.querySelector('[data-tt="unit"]') || {}).value || '').trim() || '件';
+    const stage = String((row.querySelector('[data-tt="stage"]') || {}).value || 'none');
+    const template = String((row.querySelector('[data-tt="template"]') || {}).value || '').trim() ||
+      '{area} {axis} {desc}{type} {qty}{unit}{persons}';
+    out.push({ key: row.dataset.key || uid('t'), name, unit, stage, template });
+  }
+  return out;
+}
+
+function parseMachineCatalogText(text) {
+  const out = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const s = line.trim();
+    if (!s) continue;
+    let parts = s.split(/[，,\t]+/).map(x => x.trim()).filter(Boolean);
+    if (parts.length === 1) parts = s.split(/\s+/).filter(Boolean);
+    const name = parts[0] || '';
+    if (!name) continue;
+    out.push({ name, unit: parts[1] || '辆', hours: num(parts[2]) });
+  }
+  return out;
 }
 
 function saveSettings() {
@@ -1606,6 +2208,22 @@ function saveSettings() {
   }
   refreshTodayUI();
   toast('设置已保存');
+}
+
+function saveConfig() {
+  const trades = cleanList(String($('#settingsTrades').value || '').split(/\r?\n/));
+  db.settings.trades = trades.length ? trades : [...DEFAULT_TRADES];
+  const mcat = parseMachineCatalogText($('#settingsMachines').value);
+  db.settings.machineCatalog = mcat.length ? mcat : DEFAULT_MACHINE_CATALOG.map(m => ({ ...m }));
+  const units = [...new Set(String($('#settingsUnits').value || '').split(/[，,、\s]+/).map(s => s.trim()).filter(Boolean))];
+  db.settings.units = units.length ? units : [...DEFAULT_UNITS];
+  const tc = collectTaskCatalogFromEditor();
+  db.settings.taskCatalog = tc.length ? tc : DEFAULT_TASK_CATALOG.map(t => ({ ...t }));
+  saveDb();
+  if (state.form) state.form.manpower = normalizeManpower(state.form.manpower, db.settings.trades);
+  syncSettingsUI();
+  refreshTodayUI();
+  toast('配置已保存');
 }
 
 /* ================= 视图切换 ================= */
@@ -1656,40 +2274,27 @@ function bindEvents() {
   if (reportOutput) reportOutput.addEventListener('input', fitReportEditor);
   window.addEventListener('resize', fitReportEditor);
 
-  // 人工输入
+  // 人工输入（上午/下午/中午加班 + 工种人数）
   $('#view-today').addEventListener('input', e => {
-    const inp = e.target.closest('[data-labor]');
-    if (!inp || !state.form) return;
-    const [g, k] = inp.dataset.labor.split('.');
-    state.form.labor[g][k] = num(inp.value);
-    const group = state.form.labor[g];
-    const people = laborGroupPeople(group);
-    if (num(group.otPeople) > people) {
-      group.otPeople = people;
-      const otInput = $(`[data-labor="${g}.otPeople"]`);
-      if (otInput) otInput.value = people || '';
-    }
-    updateLaborSummary();
-    scheduleDraft();
-  });
-  $('#view-today').addEventListener('click', e => {
-    const btn = e.target.closest('[data-ot-all]');
-    if (!btn || !state.form) return;
-    const g = btn.dataset.otAll;
-    if (!state.form.labor[g]) return;
-    const L = state.form.labor[g];
-    const people = laborGroupPeople(L);
-    if (people <= 0) {
-      toast('请先填写该组人数');
+    if (!state.form) return;
+    const mp = e.target.closest('[data-mp]');
+    if (mp) {
+      state.form.manpower[mp.dataset.mp] = num(mp.value);
+      updateLaborSummary();
+      scheduleDraft();
       return;
     }
-    L.otPeople = people;
-    if (!num(L.otHours)) L.otHours = 1;
-    $$(`[data-labor="${g}.otPeople"]`).forEach(inp => { inp.value = L.otPeople; });
-    $$(`[data-labor="${g}.otHours"]`).forEach(inp => { inp.value = L.otHours; });
-    updateLaborSummary();
-    scheduleDraft();
+    const tr = e.target.closest('[data-trade]');
+    if (tr) {
+      const name = tr.dataset.trade;
+      let item = state.form.manpower.trades.find(t => t.name === name);
+      if (!item) { item = { name, count: 0 }; state.form.manpower.trades.push(item); }
+      item.count = num(tr.value);
+      updateLaborSummary();
+      scheduleDraft();
+    }
   });
+  $('#copyPrevBtn').addEventListener('click', () => copyPrevDay(false));
   $('#clearLaborBtn').addEventListener('click', clearLaborSection);
 
   // 机具
@@ -1698,9 +2303,9 @@ function bindEvents() {
     if (!row || !state.form) return;
     const idx = Number(row.dataset.idx);
     const f = e.target.dataset.mfield;
-    const m = state.form.machines[idx];
+    const m = state.form.machinery[idx];
     if (!m || !f) return;
-    m[f] = f === 'qty' ? num(e.target.value) : e.target.value;
+    m[f] = (f === 'count' || f === 'hours') ? num(e.target.value) : e.target.value;
     scheduleDraft();
   };
   $('#machineList').addEventListener('input', updateMachineField);
@@ -1708,7 +2313,7 @@ function bindEvents() {
   $('#machineList').addEventListener('click', e => {
     const btn = e.target.closest('[data-mdel]');
     if (!btn || !state.form) return;
-    state.form.machines.splice(Number(btn.dataset.mdel), 1);
+    state.form.machinery.splice(Number(btn.dataset.mdel), 1);
     renderMachineList();
     scheduleDraft();
   });
@@ -1719,6 +2324,111 @@ function bindEvents() {
     if (!btn) return;
     addMachine(btn.dataset.machine, 1);
   });
+
+  // 任务（组对/安装/螺栓...）
+  $('#taskTypeQuick').addEventListener('click', e => {
+    const btn = e.target.closest('[data-add-type]');
+    if (!btn || !state.form) return;
+    addTaskOfType(btn.dataset.addType);
+  });
+  const taskList = $('#taskList');
+  taskList.addEventListener('input', e => {
+    if (!state.form) return;
+    const card = e.target.closest('.task-card');
+    const field = e.target.dataset.tf;
+    if (!card || !field) return;
+    const idx = Number(card.dataset.idx);
+    const t = state.form.tasks[idx];
+    if (!t) return;
+    if (field === 'qty' || field === 'persons') t[field] = num(e.target.value);
+    else if (field !== 'typeKey' && field !== 'status' && field !== 'unit') t[field] = e.target.value;
+    updateTaskPreview(idx);
+    renderIssues();
+    renderAutoPlan();
+    scheduleDraft();
+  });
+  taskList.addEventListener('change', e => {
+    if (!state.form) return;
+    const card = e.target.closest('.task-card');
+    const field = e.target.dataset.tf;
+    if (!card || !field) return;
+    const idx = Number(card.dataset.idx);
+    const t = state.form.tasks[idx];
+    if (!t) return;
+    if (field === 'typeKey') {
+      t.typeKey = e.target.value;
+      const def = taskTypeByKey(t.typeKey);
+      if (def) {
+        t.unit = def.unit || t.unit;
+        const sel = card.querySelector('[data-tf="unit"]');
+        if (sel) {
+          if (!Array.from(sel.options).some(o => o.value === t.unit)) sel.add(new Option(t.unit, t.unit));
+          sel.value = t.unit;
+        }
+      }
+      updateTaskPreview(idx);
+      renderAutoPlan();
+      scheduleDraft();
+    } else if (field === 'status') {
+      t.status = e.target.value;
+      renderTaskList();
+      renderDerived();
+      scheduleDraft();
+    } else if (field === 'unit') {
+      t.unit = e.target.value;
+      updateTaskPreview(idx);
+      renderIssues();
+      renderAutoPlan();
+      scheduleDraft();
+    }
+  });
+  taskList.addEventListener('click', e => {
+    const del = e.target.closest('[data-tdel]');
+    if (!del || !state.form) return;
+    state.form.tasks.splice(Number(del.dataset.tdel), 1);
+    renderTaskList();
+    renderDerived();
+    scheduleDraft();
+  });
+
+  // 区域状态 / 计划吨位 / 自动明日安排
+  const tonnageList = $('#tonnageList');
+  if (tonnageList) {
+    tonnageList.addEventListener('change', e => {
+      if (!state.form) return;
+      const st = e.target.closest('[data-area-status]');
+      if (st) {
+        const id = st.dataset.areaStatus;
+        if (st.value) state.form.areaStatus[id] = st.value;
+        else delete state.form.areaStatus[id];
+        renderIssues();
+        scheduleDraft();
+        return;
+      }
+      const pl = e.target.closest('[data-area-plan]');
+      if (pl) {
+        const area = areaById(pl.dataset.areaPlan);
+        if (!area) return;
+        const v = String(pl.value || '').trim();
+        area.planTons = v === '' ? null : num(v);
+        saveDb();
+        renderTonnage();
+        toast('已更新计划吨位');
+      }
+    });
+  }
+  const autoPlanList = $('#autoPlanList');
+  if (autoPlanList) {
+    autoPlanList.addEventListener('change', e => {
+      const cb = e.target.closest('[data-task-idx]');
+      if (!cb || !state.form) return;
+      const t = state.form.tasks[Number(cb.dataset.taskIdx)];
+      if (t) {
+        t.planInclude = cb.checked;
+        scheduleDraft();
+      }
+    });
+  }
 
   // 完成工程量（区域块）
   $('#addWorkBtn').addEventListener('click', addWorkBlock);
@@ -1952,6 +2662,25 @@ function bindEvents() {
   $('#resetTemplateBtn').addEventListener('click', () => {
     $('#settingsTemplate').value = DEFAULT_TEMPLATE;
     toast('已填入默认模板，请点「保存设置」');
+  });
+  $('#saveConfigBtn').addEventListener('click', saveConfig);
+  $('#addTaskTypeBtn').addEventListener('click', () => {
+    const wrap = $('#taskTypeSettings');
+    if (!wrap) return;
+    const tmp = document.createElement('div');
+    tmp.innerHTML = taskTypeEditorRowHTML({ key: '', name: '', unit: '件', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' });
+    wrap.appendChild(tmp.firstElementChild);
+  });
+  $('#resetTaskTypesBtn').addEventListener('click', () => {
+    renderTaskCatalogEditor(DEFAULT_TASK_CATALOG);
+    toast('已恢复默认类型库，请点「保存配置」');
+  });
+  const ttWrap = $('#taskTypeSettings');
+  if (ttWrap) ttWrap.addEventListener('click', e => {
+    const del = e.target.closest('[data-tt-del]');
+    if (!del) return;
+    const row = del.closest('.tt-row');
+    if (row) row.remove();
   });
 
   // 网络状态
