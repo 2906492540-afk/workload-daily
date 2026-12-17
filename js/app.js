@@ -1,9 +1,11 @@
 import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
-const DB_VERSION = 3;
-const APP_VERSION = 'v1.4.0';
+const DB_VERSION = 4;
+const APP_VERSION = 'v1.5.0';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
+const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
+const DEFAULT_MODEL_AREA = 'PR-12-M2';
 const OLD_DEFAULT_TEMPLATE = `【{team}队施工日报】{date}
 一、人工：{labor}
 二、机具：{machinery}
@@ -196,6 +198,7 @@ function normalizeSettings(raw) {
   if (!s.units.length) s.units = [...DEFAULT_UNITS];
   s.machineCatalog = normalizeMachineCatalog(s.machineCatalog);
   s.taskCatalog = normalizeTaskCatalog(s.taskCatalog);
+  s.currentArea = String(s.currentArea || DEFAULT_MODEL_AREA).trim() || DEFAULT_MODEL_AREA;
   return s;
 }
 
@@ -207,7 +210,8 @@ function emptyDb() {
       template: DEFAULT_TEMPLATE,
       units: [...DEFAULT_UNITS],
       machineCatalog: DEFAULT_MACHINE_CATALOG.map(m => ({ ...m })),
-      taskCatalog: DEFAULT_TASK_CATALOG.map(t => ({ ...t }))
+      taskCatalog: DEFAULT_TASK_CATALOG.map(t => ({ ...t })),
+      currentArea: DEFAULT_MODEL_AREA
     },
     areas: [],
     records: [],
@@ -267,7 +271,9 @@ function migrateDb(d) {
       machinery: migrateMachinery(rec),
       tasks: (Array.isArray(rec.tasks) ? rec.tasks : []).map(normalizeTask),
       areaStatus: Object.assign({}, rec.areaStatus && typeof rec.areaStatus === 'object' ? rec.areaStatus : {}),
-      works: (Array.isArray(rec.works) ? rec.works : []).map(migrateWork)
+      works: (Array.isArray(rec.works) ? rec.works : []).map(migrateWork),
+      parts: normalizeParts(rec.parts),
+      ignored: normalizeIgnored(rec.ignored)
     };
     // v1.2 兼容镜像字段：如果回退到旧版，旧版仍能读取人工与机具
     out.machines = legacyMachinesFromMachinery(out.machinery);
@@ -289,6 +295,12 @@ function loadDb() {
     if (!raw) return emptyDb();
     const parsed = JSON.parse(raw);
     const srcVersion = Number(parsed && (parsed.schemaVersion != null ? parsed.schemaVersion : (parsed.version != null ? parsed.version : 1)));
+    if (srcVersion < 4) {
+      // 升级到 v4 前留存一份原始数据（便于回退）
+      try {
+        if (!localStorage.getItem(PRE_V4_BACKUP_KEY)) localStorage.setItem(PRE_V4_BACKUP_KEY, raw);
+      } catch (e) { /* 存储空间不足时忽略 */ }
+    }
     if (srcVersion < 3) {
       // 升级前自动留存一份旧版原始数据，作为无法动弹时的兜底
       try {
@@ -318,7 +330,8 @@ let state = {
   pending: null,
   lastOutput: '',
   dirty: false,
-  copiedFrom: ''
+  copiedFrom: '',
+  lastOp: null
 };
 let draftTimer = null;
 
@@ -764,7 +777,9 @@ function recordToForm(rec) {
       const area = areaById(w.areaId);
       const codes = area ? selectedEntries(area, w.codes || []).flatMap(e => Array(e.count).fill(e.it.code)) : [];
       return { areaId: w.areaId || '', desc: w.desc || '', codes };
-    })
+    }),
+    parts: normalizeParts(rec.parts),
+    ignored: normalizeIgnored(rec.ignored)
   };
 }
 
@@ -777,7 +792,9 @@ function cloneForm(f) {
     machinery: f.machinery.map(m => ({ ...m })),
     tasks: f.tasks.map(t => ({ ...t })),
     areaStatus: { ...f.areaStatus },
-    works: f.works.map(w => ({ areaId: w.areaId, desc: w.desc, codes: [...w.codes] }))
+    works: f.works.map(w => ({ areaId: w.areaId, desc: w.desc, codes: [...w.codes] })),
+    parts: (f.parts || []).map(p => ({ ...p })),
+    ignored: [...(f.ignored || [])]
   };
 }
 
@@ -801,7 +818,9 @@ function newForm(date) {
     machinery: [],
     tasks: [],
     areaStatus: {},
-    works: areaId ? [{ areaId, desc: '', codes: [] }] : []
+    works: areaId ? [{ areaId, desc: '', codes: [] }] : [],
+    parts: [],
+    ignored: []
   };
 }
 
@@ -932,6 +951,35 @@ function buildReportText(rec) {
     workBlocks.push(blockLines.join('\n'));
   }
 
+  const boltGroups = new Map();
+  for (const p of (rec.parts || [])) {
+    if (!p || p.kind !== 'bolt') continue;
+    const spec = String(p.spec || '螺栓').trim() || '螺栓';
+    boltGroups.set(spec, (boltGroups.get(spec) || 0) + Math.max(1, Math.round(Number(p.qty) || 1)));
+  }
+  if (boltGroups.size) {
+    workNo += 1;
+    const txt = [...boltGroups.entries()].map(([spec, n]) => `${spec} ×${fmtNum(n)} 套`).join('、');
+    workBlocks.push(`${workNo}. 螺栓\n   螺栓：${txt}`);
+  }
+  const coveredMarks = new Set();
+  for (const w of rec.works || []) {
+    const area = areaById(w.areaId);
+    if (!area) continue;
+    for (const { it } of selectedEntries(area, w.codes || [])) coveredMarks.add(it.code);
+  }
+  const extraMarks = new Map();
+  for (const p of (rec.parts || [])) {
+    if (!p || p.kind === 'bolt') continue;
+    const mark = String(p.mark || '').trim();
+    if (!mark || coveredMarks.has(mark)) continue;
+    extraMarks.set(mark, (extraMarks.get(mark) || 0) + 1);
+  }
+  if (extraMarks.size) {
+    workNo += 1;
+    workBlocks.push(`${workNo}. 模型选件\n   ${[...extraMarks.entries()].map(([m, n]) => `${m}×${n}`).join('、')}`);
+  }
+
   const statLines = areaStatsLines(rec);
   let work = workBlocks.length ? workBlocks.join('\n\n') : '无。';
   if (statLines.length) work += (work === '无。' ? '' : '\n\n') + '区域统计：\n' + statLines.join('\n');
@@ -944,7 +992,7 @@ function buildReportText(rec) {
     cumParts.push(
       `${shortAreaName(area.name)} 累计完成 ${p.doneCodes}/${p.totalCodes} 个编号（${pctText(p.doneCodes, p.totalCodes)}%）、` +
       `${fmtNum(p.doneQty)}/${fmtNum(p.totalQty)} 件（${pctText(p.doneQty, p.totalQty)}%）、` +
-      `${fmtWeight(p.doneWeight)}/${fmtWeight(p.totalWeight)}t（${pctText(p.doneWeight, p.totalWeight)}%）`
+      `${fmtTon(p.doneWeight / 1000)}/${fmtTon(p.totalWeight / 1000)}t（${pctText(p.doneWeight, p.totalWeight)}%）`
     );
   }
   const cumulative = cumParts.length ? cumParts.join('；') + '。' : '无。';
@@ -1029,6 +1077,7 @@ function loadToday(date) {
   }
 
   state.copiedFrom = '';
+  state.lastOp = null;
   if (useDraft) {
     const merged = {
       ...draft,
@@ -1082,6 +1131,7 @@ function refreshTodayUI() {
   renderTaskList();
   renderWorkList();
   renderDerived();
+  renderTodayModelPanel();
   updateHeaderTitle();
 }
 
@@ -1457,7 +1507,7 @@ function updateWorkMeta(i) {
   const entries = selectedEntries(area, w.codes);
   const qty = entryQty(entries);
   const wt = entryWeight(entries);
-  let html = `已选 <b>${fmtNum(qty)}</b> 件（<b>${entries.length}</b> 个编号），折合 <b>${fmtWeight(wt)} t</b>`;
+  let html = `已选 <b>${fmtNum(qty)}</b> 件（<b>${entries.length}</b> 个编号），折合 <b>${fmtTon(wt / 1000)} t</b>`;
   const instMap = state.baseInstalled ? state.baseInstalled.get(area.id) : null;
   if (instMap) {
     let over = 0;
@@ -1637,6 +1687,8 @@ function formToRecord() {
     tasks,
     areaStatus,
     works,
+    parts: normalizeParts(f.parts),
+    ignored: normalizeIgnored(f.ignored),
     createdAt: existing ? (existing.createdAt || now) : now,
     updatedAt: now
   };
@@ -1651,7 +1703,7 @@ function generateFromForm() {
   }
   const rec = formToRecord();
   const lt = laborTotals(rec.labor);
-  if (!rec.works.length && !rec.tasks.length && !rec.machinery.length && !Object.keys(rec.areaStatus).length && lt.people === 0 && !rec.plan) {
+  if (!rec.works.length && !rec.tasks.length && !rec.machinery.length && !Object.keys(rec.areaStatus).length && !(rec.parts || []).length && lt.people === 0 && !rec.plan) {
     toast('还没有填写任何内容');
     return;
   }
@@ -1794,7 +1846,7 @@ function recordBrief(rec) {
     if (entries.length) {
       const qty = entryQty(entries);
       const wt = entryWeight(entries);
-      let seg = `${shortAreaName(area.name)} ${entries.length}个编号 · ${fmtNum(qty)}件 · ${fmtWeight(wt)}t`;
+      let seg = `${shortAreaName(area.name)} ${entries.length}个编号 · ${fmtNum(qty)}件 · ${fmtTon(wt / 1000)}t`;
       if (w.desc) seg += ` · ${w.desc}`;
       parts.push(seg);
     } else if (w.desc) {
@@ -1847,7 +1899,7 @@ function renderProgress() {
       <div class="stat-grid">
         <div class="stat"><b>${totalDoneCodes} / ${totalCodes}</b><span>完成编号（${pctText(totalDoneCodes, totalCodes)}%）</span></div>
         <div class="stat"><b>${fmtNum(totalDoneQty)} / ${fmtNum(totalQty)}</b><span>完成件数（${pctText(totalDoneQty, totalQty)}%）</span></div>
-        <div class="stat"><b>${fmtWeight(totalDoneWeight)} t</b><span>完成重量 / 总重 ${fmtWeight(totalWeight)} t</span></div>
+        <div class="stat"><b>${fmtTon(totalDoneWeight / 1000)} t</b><span>完成重量 / 总重 ${fmtTon(totalWeight / 1000)} t</span></div>
         <div class="stat"><b>${pctText(totalDoneWeight, totalWeight)}%</b><span>重量进度</span></div>
       </div>
     </div>
@@ -1855,7 +1907,7 @@ function renderProgress() {
       <div class="card-head"><h2>本周新增</h2><span class="hint-inline">${fmtDateDot(w.start)} – ${fmtDateDot(w.end)}</span></div>
       <div class="stat-grid">
         <div class="stat"><b>${w.newCodes}</b><span>新完成编号（${w.recordCount} 天日报）</span></div>
-        <div class="stat"><b>${fmtNum(w.newQty)} 件</b><span>折合工程量 ${fmtWeight(w.newWeight)} t</span></div>
+        <div class="stat"><b>${fmtNum(w.newQty)} 件</b><span>折合工程量 ${fmtTon(w.newWeight / 1000)} t</span></div>
         <div class="stat"><b>${fmtNum(w.peopleDays)} 人日</b><span>出勤人工</span></div>
         <div class="stat"><b>${fmtNum(w.otHours)} 人·时</b><span>加班</span></div>
       </div>
@@ -1882,7 +1934,7 @@ function renderProgress() {
           <div class="bar"><i style="width:${pctNum(p.doneQty, p.totalQty).toFixed(1)}%"></i></div>
         </div>
         <div class="progress-line">
-          <div class="progress-label"><span>重量</span><b>${fmtWeight(p.doneWeight)}/${fmtWeight(p.totalWeight)} t（${pctText(p.doneWeight, p.totalWeight)}%）</b></div>
+          <div class="progress-label"><span>重量</span><b>${fmtTon(p.doneWeight / 1000)}/${fmtTon(p.totalWeight / 1000)} t（${pctText(p.doneWeight, p.totalWeight)}%）</b></div>
           <div class="bar"><i style="width:${pctNum(p.doneWeight, p.totalWeight).toFixed(1)}%"></i></div>
         </div>
         <details class="fold">
@@ -2233,6 +2285,7 @@ function syncSettingsUI() {
   const units = $('#settingsUnits');
   if (units) units.value = (db.settings.units || []).join('、');
   renderTaskCatalogEditor(db.settings.taskCatalog || DEFAULT_TASK_CATALOG);
+  renderModelSettingsPanel();
   updateHeaderTitle();
 }
 
@@ -2916,16 +2969,1348 @@ function registerSW() {
   else window.addEventListener('load', register);
 }
 
+/* ================= 3D 模型选件（v1.5） ================= */
+
+const MODEL_INDEX_CACHE_KEY = 'workload-model-index-v1';
+
+function readLsJson(key, fallback) {
+  try {
+    const s = localStorage.getItem(key);
+    return s ? JSON.parse(s) : fallback;
+  } catch (e) { return fallback; }
+}
+
+function writeLsJson(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* 忽略存储异常 */ }
+}
+
+function modelManifestCacheKey(areaId) { return 'workload-model-manifest-' + areaId; }
+function modelCacheName(areaId, version) { return 'workload-models-' + areaId + '-' + version; }
+function modelFileUrl(areaId, file, version) {
+  return `./models/${encodeURIComponent(areaId)}/${String(file).replace(/^\.\//, '')}?v=${encodeURIComponent(version)}`;
+}
+
+function normalizePart(p) {
+  if (!p || typeof p !== 'object') return null;
+  const id = String(p.id || '').trim();
+  if (!id) return null;
+  return {
+    id,
+    mark: String(p.mark || '').trim(),
+    kind: String(p.kind || 'part').trim(),
+    spec: String(p.spec || '').trim(),
+    qty: Math.max(1, Math.round(Number(p.qty) || 1)),
+    len: Number.isFinite(Number(p.len)) ? Number(p.len) : 0,
+    mainId: String(p.mainId || '').trim(),
+    via: String(p.via || p.mainId || id).trim(),
+    source: 'model'
+  };
+}
+
+function normalizeParts(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of list) {
+    const p = normalizePart(raw);
+    if (!p || seen.has(p.id)) continue;
+    seen.add(p.id);
+    out.push(p);
+  }
+  return out;
+}
+
+function normalizeIgnored(list) {
+  if (!Array.isArray(list)) return [];
+  return [...new Set(list.map(x => String(x || '').trim()).filter(Boolean))];
+}
+
+function partKindLabel(kind) {
+  const map = { column: '钢柱', beam: '钢梁', brace: '支撑', plate: '连接板', angle: '角钢', bolt: '螺栓' };
+  return map[kind] || kind || '零件';
+}
+
+/* ---------- 已装台账 / 与旧记录的兼容 ---------- */
+
+function computeInstalledParts(excludeRecordId) {
+  const explicit = new Map();
+  const oldCounts = new Map();
+  for (const rec of db.records || []) {
+    if (excludeRecordId && rec.id === excludeRecordId) continue;
+    const parts = Array.isArray(rec.parts) ? rec.parts : [];
+    const coveredByMark = new Map();
+    for (const p of parts) {
+      if (!p || !p.id) continue;
+      explicit.set(String(p.id), rec.date);
+      if (p.kind !== 'bolt' && p.mark) {
+        const m = String(p.mark);
+        coveredByMark.set(m, (coveredByMark.get(m) || 0) + 1);
+      }
+    }
+    const fromWorks = new Map();
+    for (const w of rec.works || []) {
+      for (const c of w.codes || []) fromWorks.set(c, (fromWorks.get(c) || 0) + 1);
+    }
+    for (const [mark, count] of fromWorks) {
+      const rem = Math.max(0, count - (coveredByMark.get(mark) || 0));
+      if (rem <= 0) continue;
+      const cur = oldCounts.get(mark) || { count: 0, date: '' };
+      cur.count += rem;
+      if (!cur.date || String(rec.date) > String(cur.date)) cur.date = rec.date;
+      oldCounts.set(mark, cur);
+    }
+  }
+  return { explicit, oldCounts };
+}
+
+function greenSetForModel(model, installed) {
+  const green = new Map();
+  if (!installed) return green;
+  for (const [id, date] of installed.explicit) green.set(String(id), date);
+  if (!model || !Array.isArray(model.parts) || !installed.oldCounts.size) return green;
+  const byMark = new Map();
+  for (const p of model.parts) {
+    if (!p || p.kind === 'bolt' || !p.mark) continue;
+    const m = String(p.mark);
+    if (!byMark.has(m)) byMark.set(m, []);
+    byMark.get(m).push(p);
+  }
+  for (const [mark, oc] of installed.oldCounts) {
+    const list = byMark.get(mark) || [];
+    let left = oc.count;
+    for (const p of list) {
+      if (left <= 0) break;
+      const id = String(p.id);
+      if (green.has(id)) continue;
+      green.set(id, oc.date);
+      left -= 1;
+    }
+  }
+  return green;
+}
+
+/* ---------- 区域 / 编号联动 ---------- */
+
+function modelAreaId() {
+  return String((db.settings && db.settings.currentArea) || DEFAULT_MODEL_AREA).trim() || DEFAULT_MODEL_AREA;
+}
+
+function modelArea() {
+  const id = modelAreaId();
+  const exact = (db.areas || []).find(a => String(a.id) === id || String(a.name || '').includes(id) || String(a.drawingNo || '').includes(id));
+  if (exact) return exact;
+  const parts = id.split('-');
+  const short = parts.slice(-2).join('-');
+  const byShort = (db.areas || []).find(a => {
+    const nm = String(a.name || '') + ' ' + String(a.drawingNo || '');
+    return nm.includes(short) || (parts.length > 1 && nm.includes(parts[parts.length - 1]));
+  });
+  if (byShort) return byShort;
+  return (db.areas || []).length === 1 ? db.areas[0] : null;
+}
+
+function ensureWorksForArea(areaId) {
+  let w = (state.form.works || []).find(x => x.areaId === areaId);
+  if (!w) {
+    w = { areaId, desc: '', codes: [] };
+    state.form.works.push(w);
+  }
+  return w;
+}
+
+function partBomLimit(area, mark) {
+  const it = (area.items || []).find(x => x.code === mark);
+  if (!it) return 0;
+  return Math.max(0, Math.round(Number(it.qty) || 0));
+}
+
+function addCodeForPart(part) {
+  if (!part || part.kind === 'bolt' || !state.form) return false;
+  const mark = String(part.mark || '').trim();
+  if (!mark) return false;
+  const area = modelArea();
+  if (!area) return false;
+  const limit = partBomLimit(area, mark);
+  if (!limit) return false;
+  const w = ensureWorksForArea(area.id);
+  const used = (w.codes || []).filter(c => c === mark).length;
+  if (used >= limit) return false;
+  w.codes.push(mark);
+  return true;
+}
+
+function removeCodeForPart(part) {
+  if (!part || part.kind === 'bolt' || !state.form) return;
+  const mark = String(part.mark || '').trim();
+  if (!mark) return;
+  const areas = state.form.works || [];
+  const area = modelArea();
+  const ordered = area ? areas.filter(w => w.areaId === area.id).concat(areas.filter(w => w.areaId !== area.id)) : areas;
+  for (const w of ordered) {
+    const codes = w.codes || [];
+    const idx = codes.lastIndexOf(mark);
+    if (idx >= 0) { codes.splice(idx, 1); return; }
+  }
+}
+
+function takeSelectionSnapshot() {
+  if (!state.form) return null;
+  return {
+    parts: JSON.parse(JSON.stringify(state.form.parts || [])),
+    ignored: [...(state.form.ignored || [])],
+    works: JSON.parse(JSON.stringify(state.form.works || []))
+  };
+}
+
+function restoreSelectionSnapshot(snap) {
+  if (!snap || !state.form) return;
+  state.form.parts = (snap.parts || []).map(p => ({ ...p }));
+  state.form.ignored = [...(snap.ignored || [])];
+  state.form.works = (snap.works || []).map(w => ({ areaId: w.areaId, desc: w.desc || '', codes: [...(w.codes || [])] }));
+}
+
+function addPartEntry(part, viaId) {
+  if (!state.form || !part) return false;
+  const id = String(part.id);
+  if ((state.form.parts || []).some(p => String(p.id) === id)) return false;
+  const entry = {
+    id,
+    mark: part.mark || '',
+    kind: part.kind || 'part',
+    spec: part.spec || '',
+    qty: Math.max(1, Math.round(Number(part.qty) || 1)),
+    len: Number(part.length || part.len) || 0,
+    mainId: part.mainId || viaId || id,
+    via: viaId || id,
+    source: 'model'
+  };
+  if (!state.form.parts) state.form.parts = [];
+  if (!state.form.ignored) state.form.ignored = [];
+  state.form.parts.push(entry);
+  addCodeForPart(entry);
+  return true;
+}
+
+function countFormParts(parts) {
+  let mains = 0, links = 0, boltSets = 0;
+  for (const p of parts || []) {
+    if (p.kind === 'bolt') boltSets += Math.max(1, Math.round(Number(p.qty) || 1));
+    else if (String(p.via || p.id) === String(p.id)) mains += 1;
+    else links += 1;
+  }
+  return { mains, links, boltSets };
+}
+
+function renderTodayModelPanel() {
+  const wrap = $('#todayModelList');
+  const sum = $('#modelTodaySummary');
+  if (!wrap || !state.form) return;
+  const parts = state.form.parts || [];
+  const counts = countFormParts(parts);
+  if (sum) {
+    sum.textContent = parts.length
+      ? `今日模型选件：主件 ${counts.mains} 件 · 连接板/角钢 ${counts.links} 件 · 螺栓 ${fmtNum(counts.boltSets)} 套`
+      : '今日还没有模型选件；点「打开 3D 模型选件」在模型里点选主件。';
+  }
+  if (!parts.length) { wrap.innerHTML = ''; return; }
+  const mains = parts.filter(p => String(p.via || p.id) === String(p.id));
+  const children = new Map();
+  const orphans = [];
+  for (const p of parts) {
+    const via = String(p.via || p.id);
+    if (via === String(p.id)) continue;
+    if (parts.some(x => String(x.id) === via)) {
+      if (!children.has(via)) children.set(via, []);
+      children.get(via).push(p);
+    } else orphans.push(p);
+  }
+  const undoBtn = id => `<button type="button" class="btn mini" data-undo-part="${esc(id)}">撤销</button>`;
+  const partsText = list => list.map(c => {
+    if (c.kind === 'bolt') return `螺栓 ${esc(c.spec || '')} ×${fmtNum(c.qty)} 套`;
+    return `${esc(c.mark ? c.mark + ' ' : '')}${esc(c.spec || '')}${(Number(c.qty) || 1) > 1 ? ' ×' + fmtNum(c.qty) : ''}`;
+  }).join('、');
+  let html = '';
+  for (const m of mains) {
+    const ch = children.get(String(m.id)) || [];
+    const title = `${esc(m.mark ? m.mark + ' · ' : '')}${esc(m.spec || partKindLabel(m.kind))}${m.len ? ' · 长 ' + fmtNum(m.len) : ''}`;
+    html += `<div class="today-model-item">
+      <div class="tmi-head">
+        <div class="tmi-title">${title}</div>
+        <div class="tmi-btns">${undoBtn(m.id)}</div>
+      </div>
+      <div class="tmi-sub">${ch.length ? '配套：' + partsText(ch) : '无配套连接件'}</div>
+    </div>`;
+  }
+  for (const o of orphans) {
+    html += `<div class="today-model-item">
+      <div class="tmi-head">
+        <div class="tmi-title">${esc(o.mark ? o.mark + ' · ' : '')}${esc(o.spec || partKindLabel(o.kind))}</div>
+        <div class="tmi-btns">${undoBtn(o.id)}</div>
+      </div>
+      <div class="tmi-sub">${o.kind === 'bolt' ? `螺栓 ×${fmtNum(o.qty)} 套` : '连接件'}</div>
+    </div>`;
+  }
+  wrap.innerHTML = html;
+}
+
+function removePartsFromForm(idSet) {
+  if (!state.form) return;
+  const removed = (state.form.parts || []).filter(p => idSet.has(String(p.id)));
+  state.form.parts = (state.form.parts || []).filter(p => !idSet.has(String(p.id)));
+  for (const p of removed) removeCodeForPart(p);
+  state.form.ignored = (state.form.ignored || []).filter(id => !idSet.has(String(id)));
+  state.lastOp = null;
+  scheduleDraft();
+  refreshTodayUI();
+}
+
+function undoTodayPart(partId) {
+  if (!state.form) return;
+  const part = (state.form.parts || []).find(p => String(p.id) === String(partId));
+  if (!part) return;
+  const isMain = String(part.via || part.id) === String(part.id);
+  const set = new Set([String(partId)]);
+  if (isMain) {
+    const linked = (state.form.parts || []).filter(p => String(p.via) === String(part.id) && String(p.id) !== String(part.id));
+    if (linked.length) {
+      const join = confirm(`撤销主件「${part.mark || part.spec || partKindLabel(part.kind)}」时，要把它配套加入的 ${linked.length} 件连接件/螺栓一起撤销吗？\n确定＝一起撤销；取消＝只撤销主件。`);
+      if (join) for (const p of linked) set.add(String(p.id));
+    } else if (!confirm(`确定撤销「${part.mark || part.spec || partKindLabel(part.kind)}」？`)) {
+      return;
+    }
+  } else if (!confirm(`确定撤销这行模型选件（${part.mark || part.spec || partKindLabel(part.kind)}）？`)) {
+    return;
+  }
+  removePartsFromForm(set);
+  toast('已撤销');
+}
+
+/* ---------- 漏检逻辑 ---------- */
+
+function linksForMain(model, mainId, mark) {
+  const mains = model && model.links && model.links.mains ? model.links.mains : null;
+  if (mains && mains[String(mainId)] && Array.isArray(mains[String(mainId)].connectors)) {
+    return mains[String(mainId)].connectors;
+  }
+  const marks = model && model.links && model.links.marks ? model.links.marks : null;
+  if (marks && mark && marks[String(mark)] && Array.isArray(marks[String(mark)].connectors)) {
+    return marks[String(mark)].connectors;
+  }
+  return [];
+}
+
+function connectorPartObject(model, c, main) {
+  const cp = model.partsById.get(String(c.partId));
+  return {
+    id: String(c.partId),
+    mark: c.mark || (cp && cp.mark) || '',
+    kind: c.kind || (cp && cp.kind) || 'plate',
+    spec: c.spec || (cp && cp.spec) || '',
+    qty: Math.max(1, Math.round(Number(c.qty) || (cp && cp.qty) || 1)),
+    len: cp ? (Number(cp.length) || 0) : 0,
+    length: cp ? (Number(cp.length) || 0) : 0,
+    mainId: main ? String(main.id) : '',
+    selectable: false
+  };
+}
+
+function missingConnectorsFor(mainPart, todayIds, green, ignored) {
+  const list = linksForMain(mv, mainPart.id, mainPart.mark);
+  const seen = new Set();
+  const out = [];
+  for (const c of list) {
+    const id = String(c.partId || '');
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    if (green.has(id) || todayIds.has(id) || ignored.has(id)) continue;
+    out.push(connectorPartObject(mv, c, mainPart));
+  }
+  return out;
+}
+
+/* ---------- 3D 查看器 ---------- */
+
+const mv = {
+  open: false,
+  loaded: false,
+  eventsBound: false,
+  areaId: '',
+  version: '',
+  manifest: null,
+  parts: [],
+  partsById: new Map(),
+  links: { mains: {}, marks: {} },
+  scene: null,
+  camera: null,
+  renderer: null,
+  mesh: null,
+  colors: null,
+  facePart: null,
+  raycaster: null,
+  green: new Map(),
+  todayIds: new Set(),
+  selectedId: null,
+  center: null,
+  target: null,
+  bounds: null,
+  baseRadius: 0,
+  radius: 0,
+  theta: Math.PI / 4,
+  phi: Math.PI / 6,
+  flashId: '',
+  flashOn: false,
+  flashTimer: null,
+  miss: null,
+  toastSnapshot: null
+};
+let modelPromptAction = null;
+let modelIndexAreas = [];
+
+function showModelPrompt(title, text, btnLabel, action) {
+  const box = $('#modelPrompt');
+  if (!box) return;
+  const t = $('#modelPromptTitle'), tx = $('#modelPromptText'), b = $('#modelDownloadBtn'), p = $('#modelProgress');
+  if (t) t.textContent = title;
+  if (tx) tx.textContent = text;
+  if (b) { b.textContent = btnLabel; b.disabled = false; }
+  if (p) p.textContent = '';
+  box.hidden = false;
+  modelPromptAction = action;
+}
+
+function hideModelPrompt() {
+  const box = $('#modelPrompt');
+  if (box) box.hidden = true;
+  modelPromptAction = null;
+}
+
+async function fetchModelIndex(forceOnline) {
+  let onlineAreas = null;
+  if (navigator.onLine !== false || forceOnline) {
+    try {
+      const res = await fetch('./models/index.json?ts=' + Date.now(), { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && Array.isArray(data.areas)) {
+          onlineAreas = data.areas;
+          writeLsJson(MODEL_INDEX_CACHE_KEY, data);
+        }
+      }
+    } catch (e) { /* 离线或网络失败时用缓存 */ }
+  }
+  const cached = readLsJson(MODEL_INDEX_CACHE_KEY, { areas: [] });
+  const areas = onlineAreas || (cached && Array.isArray(cached.areas) ? cached.areas : []);
+  modelIndexAreas = areas;
+  return { online: !!onlineAreas, areas };
+}
+
+async function fetchModelManifest(areaId) {
+  try {
+    const res = await fetch(`./models/${encodeURIComponent(areaId)}/manifest.json?ts=` + Date.now(), { cache: 'no-store' });
+    if (res.ok) {
+      const mf = await res.json();
+      if (mf && mf.version) {
+        writeLsJson(modelManifestCacheKey(areaId), mf);
+        return { online: true, manifest: mf };
+      }
+    }
+  } catch (e) { /* 离线 */ }
+  const cached = readLsJson(modelManifestCacheKey(areaId), null);
+  return { online: false, manifest: cached };
+}
+
+async function modelFilesCached(areaId, version, manifest) {
+  if (!('caches' in window)) return false;
+  try {
+    const cache = await caches.open(modelCacheName(areaId, version));
+    for (const f of (manifest.files || [])) {
+      const url = modelFileUrl(areaId, f.url, version);
+      if (!(await cache.match(url))) return false;
+    }
+    return true;
+  } catch (e) { return false; }
+}
+
+async function downloadModelFiles(areaId, version, manifest, onProgress) {
+  const cache = await caches.open(modelCacheName(areaId, version));
+  const files = manifest.files || [];
+  const total = files.reduce((a, f) => a + (Number(f.size) || 0), 0) || 1;
+  let done = 0;
+  for (const f of files) {
+    const name = String(f.url || '').replace(/^\.\//, '');
+    const url = modelFileUrl(areaId, name, version);
+    if (onProgress) onProgress(`正在下载 ${name}（${(done / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB）`);
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`下载失败：${name}（${res.status}）`);
+    await cache.put(url, res.clone());
+    done += (Number(f.size) || 0);
+  }
+  try {
+    const names = await caches.keys();
+    for (const n of names) {
+      if (n.startsWith('workload-models-' + areaId + '-') && n !== modelCacheName(areaId, version)) await caches.delete(n);
+    }
+  } catch (e) { /* 清理旧缓存失败不影响使用 */ }
+}
+
+async function readModelPackage(areaId, version, manifest) {
+  const cache = await caches.open(modelCacheName(areaId, version));
+  const get = async name => {
+    const res = await cache.match(modelFileUrl(areaId, name, version));
+    if (!res) throw new Error('模型缓存不完整，请重新下载');
+    return res;
+  };
+  const partsJson = await (await get('parts.json')).json();
+  const linksJson = await (await get('links.json')).json();
+  const glbBuf = await (await get('model.glb')).arrayBuffer();
+  return { partsJson, linksJson, glbBuf };
+}
+
+function parseGLB(buffer) {
+  const dv = new DataView(buffer);
+  if (dv.getUint32(0, true) !== 0x46546C67) throw new Error('模型文件格式错误');
+  let offset = 12;
+  let json = null;
+  let bin = null;
+  while (offset + 8 <= buffer.byteLength) {
+    const len = dv.getUint32(offset, true);
+    const type = dv.getUint32(offset + 4, true);
+    const start = offset + 8;
+    if (type === 0x4E4F534A) json = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, start, len)));
+    else if (type === 0x004E4942) bin = buffer.slice(start, start + len);
+    offset = start + len;
+  }
+  if (!json || !bin) throw new Error('模型文件内容不完整');
+  const prim = json.meshes && json.meshes[0] && json.meshes[0].primitives && json.meshes[0].primitives[0];
+  if (!prim) throw new Error('模型文件缺少几何数据');
+  const posAcc = json.accessors[prim.attributes.POSITION];
+  const posBv = json.bufferViews[posAcc.bufferView];
+  const bdv = new DataView(bin);
+  const posOff = (posBv.byteOffset || 0) + (posAcc.byteOffset || 0);
+  const stride = posBv.byteStride || 12;
+  const positions = new Float32Array(posAcc.count * 3);
+  if (stride === 12) {
+    const arr = new Float32Array(bin, posOff, posAcc.count * 3);
+    positions.set(arr);
+  } else {
+    for (let i = 0; i < posAcc.count; i++) {
+      const o = posOff + i * stride;
+      for (let k = 0; k < 3; k++) positions[i * 3 + k] = bdv.getFloat32(o + k * 4, true);
+    }
+  }
+  let indices;
+  if (prim.indices != null) {
+    const indAcc = json.accessors[prim.indices];
+    const indBv = json.bufferViews[indAcc.bufferView];
+    const iOff = (indBv.byteOffset || 0) + (indAcc.byteOffset || 0);
+    if (indAcc.componentType === 5125) {
+      indices = new Uint32Array(bin, iOff, indAcc.count).slice();
+    } else if (indAcc.componentType === 5123) {
+      const raw = new Uint16Array(bin, iOff, indAcc.count);
+      indices = new Uint32Array(indAcc.count);
+      for (let i = 0; i < indAcc.count; i++) indices[i] = raw[i];
+    } else {
+      const raw = new Uint8Array(bin, iOff, indAcc.count);
+      indices = new Uint32Array(indAcc.count);
+      for (let i = 0; i < indAcc.count; i++) indices[i] = raw[i];
+    }
+  } else {
+    indices = new Uint32Array(posAcc.count);
+    for (let i = 0; i < posAcc.count; i++) indices[i] = i;
+  }
+  return { positions, indices };
+}
+
+function initModelScene() {
+  const TH = window.THREE;
+  if (!TH) throw new Error('3D 组件未加载，请刷新页面后重试');
+  const canvas = $('#modelCanvas');
+  if (!canvas) throw new Error('缺少 3D 画布');
+  const renderer = new TH.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  const scene = new TH.Scene();
+  scene.background = new TH.Color(0xe9eef5);
+  const camera = new TH.PerspectiveCamera(45, 1, 1, 600000);
+  camera.up.set(0, 0, 1);
+  scene.add(new TH.HemisphereLight(0xffffff, 0x5b6b7a, 1.05));
+  const d1 = new TH.DirectionalLight(0xffffff, 0.85);
+  d1.position.set(0.6, -0.8, 1);
+  scene.add(d1);
+  const d2 = new TH.DirectionalLight(0xffffff, 0.35);
+  d2.position.set(-0.7, 0.5, 0.4);
+  scene.add(d2);
+  mv.scene = scene;
+  mv.camera = camera;
+  mv.renderer = renderer;
+  mv.raycaster = new TH.Raycaster();
+  return { TH, canvas, renderer, scene, camera };
+}
+
+function resetModelViewer() {
+  stopModelFlash();
+  if (mv.renderer) { try { mv.renderer.dispose(); } catch (e) {} }
+  if (mv.scene) {
+    try {
+      mv.scene.traverse(o => {
+        if (o.geometry && o.geometry.dispose) o.geometry.dispose();
+        if (o.material) {
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          for (const m of mats) if (m && m.dispose) m.dispose();
+        }
+      });
+    } catch (e) {}
+  }
+  const old = $('#modelCanvas');
+  if (old && old.parentNode) {
+    const c = old.cloneNode(false);
+    old.parentNode.replaceChild(c, old);
+  }
+  mv.loaded = false;
+  mv.eventsBound = false;
+  mv.scene = null; mv.camera = null; mv.renderer = null; mv.mesh = null; mv.colors = null;
+  mv.facePart = null; mv.raycaster = null;
+  mv.parts = []; mv.partsById = new Map(); mv.links = { mains: {}, marks: {} };
+  mv.green = new Map(); mv.todayIds = new Set(); mv.selectedId = null;
+  mv.center = null; mv.target = null; mv.bounds = null; mv.radius = 0; mv.baseRadius = 0;
+  mv.areaId = ''; mv.version = ''; mv.manifest = null;
+  mv.miss = null; mv.toastSnapshot = null;
+}
+
+function computeModelBounds() {
+  const TH = window.THREE;
+  let b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (const p of mv.parts) {
+    if (!Array.isArray(p.bbox) || p.bbox.length !== 6) continue;
+    for (let i = 0; i < 3; i++) {
+      if (Number.isFinite(p.bbox[i])) b[i] = Math.min(b[i], p.bbox[i]);
+      if (Number.isFinite(p.bbox[i + 3])) b[i + 3] = Math.max(b[i + 3], p.bbox[i + 3]);
+    }
+  }
+  if (!Number.isFinite(b[0]) || !Number.isFinite(b[3])) b = [0, 0, 0, 1000, 1000, 1000];
+  mv.bounds = b;
+  const dx = b[3] - b[0], dy = b[4] - b[1], dz = b[5] - b[2];
+  const diag = Math.sqrt(dx * dx + dy * dy + dz * dz) || 10000;
+  mv.center = new TH.Vector3((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2);
+  mv.target = mv.center.clone();
+  mv.baseRadius = diag * 1.15;
+  mv.radius = mv.baseRadius;
+}
+
+function updateModelCamera() {
+  if (!mv.camera || !mv.target) return;
+  const r = mv.radius || 1;
+  const cp = Math.cos(mv.phi), sp = Math.sin(mv.phi);
+  mv.camera.position.set(
+    mv.target.x + r * cp * Math.sin(mv.theta),
+    mv.target.y - r * cp * Math.cos(mv.theta),
+    mv.target.z + r * sp
+  );
+  mv.camera.up.set(0, 0, 1);
+  mv.camera.near = Math.max(1, r / 200);
+  mv.camera.far = Math.max(r * 60, 100000);
+  mv.camera.lookAt(mv.target);
+  mv.camera.updateProjectionMatrix();
+}
+
+function resizeModelCanvas() {
+  if (!mv.renderer || !mv.camera) return;
+  const canvas = mv.renderer.domElement;
+  const w = canvas.clientWidth || window.innerWidth || 360;
+  const h = canvas.clientHeight || Math.max(240, (window.innerHeight || 640) - 60);
+  if (canvas.width !== w || canvas.height !== h) {
+    mv.renderer.setSize(w, h, false);
+    mv.camera.aspect = w / Math.max(1, h);
+    mv.camera.updateProjectionMatrix();
+  }
+}
+
+function renderModel() {
+  if (!mv.renderer || !mv.scene || !mv.camera) return;
+  updateModelCamera();
+  mv.renderer.render(mv.scene, mv.camera);
+}
+
+function setModelView(name) {
+  if (!mv.center) return;
+  mv.target = mv.center.clone();
+  if (name === 'top') { mv.theta = 0; mv.phi = Math.PI / 2 - 0.02; }
+  else if (name === 'front') { mv.theta = 0; mv.phi = 0.03; }
+  else { mv.theta = Math.PI / 4; mv.phi = Math.PI / 6; }
+  mv.radius = mv.baseRadius;
+  renderModel();
+}
+
+function applyModelColors() {
+  if (!mv.mesh || !mv.colors) return;
+  const c = mv.colors;
+  const BLUE = [0.49, 0.6, 0.71], YELLOW = [0.94, 0.71, 0.16], GREEN = [0.25, 0.71, 0.42], WHITE = [1, 1, 1];
+  for (let i = 0; i < mv.parts.length; i++) {
+    const p = mv.parts[i];
+    const id = String(p.id);
+    let col = mv.green.has(id) ? GREEN : (mv.todayIds.has(id) ? YELLOW : BLUE);
+    if (mv.flashId && mv.flashId === id && mv.flashOn) col = WHITE;
+    const v0 = Math.max(0, Number(p.vstart) || 0);
+    const vn = Math.max(0, Number(p.vcount) || 0);
+    for (let k = v0; k < v0 + vn && k * 3 + 2 < c.length; k++) {
+      c[k * 3] = col[0];
+      c[k * 3 + 1] = col[1];
+      c[k * 3 + 2] = col[2];
+    }
+  }
+  if (mv.mesh.geometry && mv.mesh.geometry.attributes.color) {
+    mv.mesh.geometry.attributes.color.needsUpdate = true;
+  }
+}
+
+function stopModelFlash() {
+  if (mv.flashTimer) { clearInterval(mv.flashTimer); mv.flashTimer = null; }
+  mv.flashId = '';
+  mv.flashOn = false;
+}
+
+function startModelFlash(partId) {
+  stopModelFlash();
+  mv.flashId = String(partId);
+  mv.flashOn = false;
+  let n = 0;
+  mv.flashTimer = setInterval(() => {
+    n += 1;
+    mv.flashOn = !mv.flashOn;
+    applyModelColors();
+    renderModel();
+    if (n >= 7) {
+      stopModelFlash();
+      applyModelColors();
+      renderModel();
+    }
+  }, 220);
+}
+
+function focusModelPart(partId) {
+  const p = mv.partsById.get(String(partId));
+  if (!p || !Array.isArray(p.bbox) || !mv.center) return;
+  const TH = window.THREE;
+  const b = p.bbox;
+  mv.target = new TH.Vector3((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2);
+  const dx = b[3] - b[0], dy = b[4] - b[1], dz = b[5] - b[2];
+  const diag = Math.sqrt(dx * dx + dy * dy + dz * dz) || 500;
+  mv.radius = Math.max(diag * 2.6, 500);
+  startModelFlash(String(partId));
+  renderModel();
+}
+
+function pickModelPart(clientX, clientY) {
+  if (!mv.mesh || !mv.raycaster || !mv.camera) return null;
+  const TH = window.THREE;
+  const canvas = mv.renderer.domElement;
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const ndc = new TH.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+  mv.raycaster.setFromCamera(ndc, mv.camera);
+  const hits = mv.raycaster.intersectObject(mv.mesh, false);
+  if (!hits.length || hits[0].faceIndex == null || !mv.facePart) return null;
+  const pi = mv.facePart[hits[0].faceIndex];
+  return pi != null && mv.parts[pi] ? mv.parts[pi] : null;
+}
+
+function selectModelPart(partId) {
+  mv.selectedId = partId ? String(partId) : null;
+  updateModelCard();
+}
+
+function panModel(dx, dy) {
+  if (!mv.camera || !mv.target) return;
+  const TH = window.THREE;
+  if (!TH) return;
+  const canvas = mv.renderer ? mv.renderer.domElement : null;
+  const h = (canvas && canvas.clientHeight) || 1;
+  const scale = 2 * mv.radius * Math.tan((mv.camera.fov * Math.PI / 180) / 2) / h;
+  const right = new TH.Vector3().setFromMatrixColumn(mv.camera.matrixWorld, 0);
+  const up = new TH.Vector3().setFromMatrixColumn(mv.camera.matrixWorld, 1);
+  mv.target.addScaledVector(right, -dx * scale);
+  mv.target.addScaledVector(up, dy * scale);
+}
+
+function bindModelCanvasEventsOnce() {
+  if (mv.eventsBound) return;
+  const canvas = $('#modelCanvas');
+  if (!canvas) return;
+  mv.eventsBound = true;
+  const pts = new Map();
+  let start = null, moved = false, lastPinch = null;
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const center = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  canvas.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1) { start = { x: e.clientX, y: e.clientY }; moved = false; }
+    else { moved = true; lastPinch = null; }
+    if (canvas.setPointerCapture) { try { canvas.setPointerCapture(e.pointerId); } catch (err) {} }
+  });
+  canvas.addEventListener('pointermove', e => {
+    const p = pts.get(e.pointerId);
+    if (!p) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y;
+    p.x = e.clientX; p.y = e.clientY;
+    if (pts.size === 1) {
+      if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6) moved = true;
+      if (moved) {
+        mv.theta -= dx * 0.008;
+        mv.phi = Math.max(-1.5, Math.min(1.56, mv.phi + dy * 0.006));
+        renderModel();
+      }
+    } else if (pts.size === 2) {
+      const arr = [...pts.values()];
+      const d = dist(arr[0], arr[1]);
+      const c = center(arr[0], arr[1]);
+      if (lastPinch && lastPinch.d > 0) {
+        mv.radius = Math.max(mv.baseRadius * 0.15, Math.min(mv.baseRadius * 6, mv.radius * (lastPinch.d / Math.max(1, d))));
+        panModel(c.x - lastPinch.cx, c.y - lastPinch.cy);
+      }
+      lastPinch = { d, cx: c.x, cy: c.y };
+      renderModel();
+    }
+  });
+  const endPointer = e => {
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId);
+    if (pts.size === 0) {
+      if (!moved && start) {
+        const part = pickModelPart(e.clientX, e.clientY);
+        selectModelPart(part ? String(part.id) : null);
+      }
+      start = null; moved = false; lastPinch = null;
+    } else {
+      const arr = [...pts.values()];
+      if (arr.length === 1) { start = { x: arr[0].x, y: arr[0].y }; moved = true; }
+      lastPinch = null;
+    }
+  };
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const k = Math.exp((e.deltaY || 0) * 0.0012);
+    mv.radius = Math.max(mv.baseRadius * 0.15, Math.min(mv.baseRadius * 6, mv.radius * k));
+    renderModel();
+  }, { passive: false });
+}
+
+function updateModelLegend() {
+  const el = $('#modelLegend');
+  if (!el || !mv.parts.length) return;
+  let green = 0, today = 0;
+  for (const p of mv.parts) {
+    const id = String(p.id);
+    if (mv.green.has(id)) green += 1;
+    else if (mv.todayIds.has(id)) today += 1;
+  }
+  const rest = Math.max(0, mv.parts.length - green - today);
+  el.innerHTML =
+    `<span><i class="lg-dot" style="background:#7d9ab5"></i>未装 ${rest}</span>` +
+    `<span><i class="lg-dot" style="background:#f0b429"></i>今日 ${today}</span>` +
+    `<span><i class="lg-dot" style="background:#3fb56b"></i>已装 ${green}</span>`;
+}
+
+function updateModelCard() {
+  const card = $('#modelCard');
+  if (!card) return;
+  const part = mv.selectedId ? mv.partsById.get(String(mv.selectedId)) : null;
+  if (!part) { card.hidden = true; return; }
+  card.hidden = false;
+  const btn = $('#modelCardBtn'), undo = $('#modelCardUndo');
+  const title = $('#modelCardTitle'), meta = $('#modelCardMeta'), orient = $('#modelCardOrient');
+  const id = String(part.id);
+  const greenDate = mv.green.get(id);
+  const isToday = mv.todayIds.has(id);
+  const length = Number(part.length) || 0;
+  if (title) {
+    title.textContent = `${part.mark ? part.mark + ' · ' : ''}${part.spec || partKindLabel(part.kind)}` +
+      (length ? ' · 长 ' + fmtNum(length) : '') +
+      (part.kind === 'bolt' && Number(part.qty) > 1 ? ` ×${fmtNum(part.qty)} 套` : '');
+  }
+  const metaBits = [`类型：${partKindLabel(part.kind)}`];
+  if (part.axis) metaBits.push('轴线 ' + part.axis);
+  if (part.elevation) metaBits.push('标高 ' + part.elevation);
+  if (greenDate) metaBits.push('已装（' + fmtDateDot(greenDate) + '）');
+  else if (isToday) metaBits.push('今日已选');
+  else if (!part.selectable) metaBits.push('连接件/螺栓随主件加入');
+  else metaBits.push('未装');
+  if (meta) meta.textContent = metaBits.join(' · ');
+  if (orient) orient.textContent = part.orientText || '';
+  if (btn && undo) {
+    btn.hidden = false; undo.hidden = true; btn.disabled = false; btn.textContent = '加入今日';
+    if (greenDate) {
+      btn.hidden = true;
+      undo.hidden = false;
+    } else if (isToday) {
+      btn.textContent = '已加入今日';
+      btn.disabled = true;
+    } else if (!part.selectable) {
+      btn.hidden = true;
+    }
+  }
+}
+
+function showModelToast(text) {
+  const box = $('#modelToast');
+  if (!box) return;
+  const t = $('#modelToastText');
+  if (t) t.textContent = text;
+  box.hidden = false;
+}
+
+function hideModelToast() {
+  const box = $('#modelToast');
+  if (box) box.hidden = true;
+}
+
+function syncModelSelectionState() {
+  if (!state.form) return;
+  mv.todayIds = new Set((state.form.parts || []).map(p => String(p.id)));
+  if (mv.parts.length) {
+    const installed = computeInstalledParts(state.editingId);
+    mv.green = greenSetForModel({ parts: mv.parts }, installed);
+  }
+  if (mv.selectedId && !mv.partsById.has(String(mv.selectedId))) mv.selectedId = null;
+  applyModelColors();
+  updateModelCard();
+  updateModelLegend();
+}
+
+async function loadModelForView() {
+  const loading = $('#modelLoading');
+  const prompt = $('#modelPrompt');
+  try {
+    if (loading) loading.hidden = false;
+    if (prompt) prompt.hidden = true;
+    const idx = await fetchModelIndex(false);
+    let areas = idx.areas || [];
+    const want = modelAreaId();
+    let info = areas.find(a => String(a.id) === want) || areas[0] || { id: want, name: want, version: '' };
+    const areaId = String(info.id || want);
+    const mfRes = await fetchModelManifest(areaId);
+    const manifest = mfRes.manifest;
+    if (!manifest || !Array.isArray(manifest.files)) {
+      if (loading) loading.hidden = true;
+      showModelPrompt('还没有下载该工段模型', `无法获取 PR-12-M2 的模型信息。请联网后点「重试」。`, '重试', async () => { await loadModelForView(); });
+      return;
+    }
+    const version = String(manifest.version || info.version || '0');
+    const cached = await modelFilesCached(areaId, version, manifest);
+    if (!cached) {
+      const total = (manifest.files || []).reduce((a, f) => a + (Number(f.size) || 0), 0);
+      if (loading) loading.hidden = true;
+      showModelPrompt(
+        '下载当前工段模型',
+        `工段：${info.name || areaId}（${areaId}），约 ${(total / 1048576).toFixed(1)} MB。首次使用需联网下载，下载后可离线使用。`,
+        '下载模型',
+        async () => {
+          const btn = $('#modelDownloadBtn');
+          const prog = $('#modelProgress');
+          if (btn) btn.disabled = true;
+          try {
+            if (prog) prog.textContent = '准备下载…';
+            await downloadModelFiles(areaId, version, manifest, msg => { if (prog) prog.textContent = msg; });
+            hideModelPrompt();
+            await loadModelFromCacheAndRender(areaId, version, manifest);
+          } catch (err) {
+            if (prog) prog.textContent = '下载失败：' + (err && err.message ? err.message : err) + '，请检查网络后重试。';
+            if (btn) { btn.disabled = false; btn.textContent = '重试下载'; }
+          }
+        }
+      );
+      return;
+    }
+    await loadModelFromCacheAndRender(areaId, version, manifest);
+  } catch (e) {
+    if (loading) loading.hidden = true;
+    showModelPrompt('模型加载失败', String(e && e.message ? e.message : e), '重试', async () => { await loadModelForView(); });
+  }
+}
+
+async function loadModelFromCacheAndRender(areaId, version, manifest) {
+  const loading = $('#modelLoading');
+  if (loading) loading.hidden = false;
+  const pkg = await readModelPackage(areaId, version, manifest);
+  const parts = Array.isArray(pkg.partsJson && pkg.partsJson.parts) ? pkg.partsJson.parts : [];
+  const links = pkg.linksJson && typeof pkg.linksJson === 'object' ? pkg.linksJson : { mains: {}, marks: {} };
+  const { TH, renderer, scene, camera } = initModelScene();
+  const glb = parseGLB(pkg.glbBuf);
+  const geom = new TH.BufferGeometry();
+  geom.setAttribute('position', new TH.BufferAttribute(glb.positions, 3));
+  geom.setIndex(new TH.BufferAttribute(glb.indices, 1));
+  const colors = new Float32Array(glb.positions.length);
+  geom.setAttribute('color', new TH.BufferAttribute(colors, 3));
+  geom.computeVertexNormals();
+  const mat = new TH.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.05, flatShading: true, side: TH.DoubleSide });
+  const mesh = new TH.Mesh(geom, mat);
+  scene.add(mesh);
+  mv.areaId = areaId;
+  mv.version = version;
+  mv.manifest = manifest;
+  mv.parts = parts;
+  mv.partsById = new Map(parts.map(p => [String(p.id), p]));
+  mv.links = links;
+  mv.mesh = mesh;
+  mv.colors = colors;
+  const faceCount = Math.floor(glb.indices.length / 3);
+  const facePart = new Int32Array(faceCount).fill(-1);
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    const f0 = Math.floor((Number(p.istart) || 0) / 3);
+    const fn = Math.floor((Number(p.icount) || 0) / 3);
+    for (let f = f0; f < f0 + fn && f < faceCount; f++) facePart[f] = i;
+  }
+  mv.facePart = facePart;
+  mv.selectedId = null;
+  computeModelBounds();
+  setModelView('iso');
+  mv.loaded = true;
+  const title = $('#modelTitle');
+  if (title) title.textContent = `3D 选件 · ${areaId}`;
+  if (loading) loading.hidden = true;
+  hideModelPrompt();
+  bindModelCanvasEventsOnce();
+  syncModelSelectionState();
+  resizeModelCanvas();
+  renderModel();
+}
+
+async function openModelView() {
+  const sec = $('#viewModel');
+  if (!sec) return;
+  mv.open = true;
+  sec.hidden = false;
+  hideModelToast();
+  const card = $('#modelCard');
+  if (card) card.hidden = true;
+  hideModelDialog();
+  if (!mv.loaded) {
+    await loadModelForView();
+  } else {
+    if (mv.areaId !== modelAreaId()) { resetModelViewer(); await loadModelForView(); return; }
+    syncModelSelectionState();
+    resizeModelCanvas();
+    renderModel();
+  }
+}
+
+function closeModelView() {
+  const sec = $('#viewModel');
+  if (sec) sec.hidden = true;
+  mv.open = false;
+  stopModelFlash();
+  hideModelDialog();
+  hideModelToast();
+  refreshTodayUI();
+}
+
+function addModelMainWithCheck(mainPart) {
+  if (!state.form || !mainPart) return;
+  const todayIds = new Set((state.form.parts || []).map(p => String(p.id)));
+  if (todayIds.has(String(mainPart.id))) return;
+  const snapshot = takeSelectionSnapshot();
+  const ignored = new Set(state.form.ignored || []);
+  const missing = missingConnectorsFor(mainPart, todayIds, mv.green, ignored);
+  addPartEntry({
+    id: mainPart.id, mark: mainPart.mark, kind: mainPart.kind, spec: mainPart.spec,
+    qty: 1, length: mainPart.length || 0, mainId: mainPart.id
+  }, String(mainPart.id));
+  mv.toastSnapshot = { snapshot, mainPart, missing };
+  refreshTodayUI();
+  syncModelSelectionState();
+  if (!missing.length) {
+    finishModelAddToast(mainPart, []);
+  } else {
+    openModelDialog(mainPart, missing);
+  }
+}
+
+function finishModelAddToast(mainPart, connectorsAdded) {
+  const conn = connectorsAdded || [];
+  let text = `已加入今日：${mainPart.mark || mainPart.spec || '主件'}`;
+  if (conn.length) {
+    const plates = conn.filter(c => c.kind !== 'bolt');
+    const bolts = conn.filter(c => c.kind === 'bolt');
+    const bits = [];
+    if (plates.length) bits.push(`连接件×${plates.length}`);
+    if (bolts.length) bits.push(`螺栓×${fmtNum(bolts.reduce((a, c) => a + (Number(c.qty) || 1), 0))}套`);
+    if (bits.length) text += ' ＋ ' + bits.join('、');
+  }
+  state.lastOp = {
+    type: 'modelAdd',
+    snapshot: mv.toastSnapshot ? mv.toastSnapshot.snapshot : null,
+    text
+  };
+  showModelToast(text);
+  scheduleDraft();
+}
+
+function openModelDialog(mainPart, missing) {
+  const dlg = $('#missDialog');
+  const list = $('#missList');
+  if (!dlg || !list) return;
+  mv.miss = { mainPart, list: missing };
+  const title = $('#missTitle');
+  if (title) title.textContent = `「${mainPart.mark || mainPart.spec || '主件'}」还有 ${missing.length} 类连接件没装`;
+  list.innerHTML = missing.map(c => {
+    const label = c.kind === 'bolt'
+      ? `螺栓 ${esc(c.spec || '')} ×${fmtNum(c.qty)} 套`
+      : `${c.kind === 'angle' ? '角钢' : '连接板'} ${esc(c.mark ? c.mark + ' ' : '')}${esc(c.spec || '')}`;
+    return `<div class="miss-item">
+      <div class="mi-text"><div>${label}</div><div class="mi-sub">随主件 ${esc(mainPart.mark || '')} 配套</div></div>
+      <button type="button" class="btn mini" data-miss-locate="${esc(c.id)}">定位</button>
+    </div>`;
+  }).join('');
+  dlg.hidden = false;
+}
+
+function hideModelDialog() {
+  const dlg = $('#missDialog');
+  if (dlg) dlg.hidden = true;
+  mv.miss = null;
+}
+
+function confirmModelDialogAdd() {
+  const ctx = mv.miss;
+  if (!ctx) return;
+  const mainPart = ctx.mainPart;
+  const list = ctx.list || [];
+  let added = 0;
+  for (const c of list) {
+    if (addPartEntry({ ...c, mainId: mainPart.id }, String(mainPart.id))) added += 1;
+  }
+  hideModelDialog();
+  refreshTodayUI();
+  syncModelSelectionState();
+  finishModelAddToast(mainPart, added ? list : []);
+  toast('已加入今日');
+}
+
+function confirmModelDialogIgnore() {
+  const ctx = mv.miss;
+  if (!ctx) return;
+  const mainPart = ctx.mainPart;
+  const list = ctx.list || [];
+  if (!Array.isArray(state.form.ignored)) state.form.ignored = [];
+  for (const c of list) {
+    if (!state.form.ignored.includes(String(c.id))) state.form.ignored.push(String(c.id));
+  }
+  hideModelDialog();
+  scheduleDraft();
+  syncModelSelectionState();
+  const snap = state.lastOp;
+  state.lastOp = {
+    type: 'modelAdd',
+    snapshot: mv.toastSnapshot ? mv.toastSnapshot.snapshot : (snap ? snap.snapshot : null),
+    text: `已加入今日：${mainPart.mark || mainPart.spec || '主件'}（漏件本次忽略）`
+  };
+  showModelToast(state.lastOp.text);
+}
+
+function undoModelToast() {
+  const op = state.lastOp;
+  if (!op || op.type !== 'modelAdd' || !op.snapshot) { hideModelToast(); return; }
+  restoreSelectionSnapshot(op.snapshot);
+  state.lastOp = null;
+  mv.toastSnapshot = null;
+  hideModelToast();
+  refreshTodayUI();
+  syncModelSelectionState();
+  scheduleDraft();
+  toast('已撤销本次加入');
+}
+
+function undoInstalledPart(partId) {
+  const id = String(partId);
+  for (const rec of db.records || []) {
+    if (!Array.isArray(rec.parts)) continue;
+    const idx = rec.parts.findIndex(p => String(p.id) === id);
+    if (idx < 0) continue;
+    const part = rec.parts[idx];
+    const label = `${rec.date} 的 ${part.mark || part.spec || partKindLabel(part.kind)}`;
+    if (!confirm(`撤销已装：${label}？\n会从该天记录移除这一件，并同步扣减对应工作量。`)) return false;
+    rec.parts.splice(idx, 1);
+    if (part.kind !== 'bolt' && part.mark) {
+      for (const w of rec.works || []) {
+        const codes = w.codes || [];
+        const ci = codes.lastIndexOf(part.mark);
+        if (ci >= 0) { codes.splice(ci, 1); break; }
+      }
+    }
+    rec.updatedAt = Date.now();
+    saveDb();
+    state.lastOp = null;
+    refreshTodayUI();
+    syncModelSelectionState();
+    toast('已撤销已装');
+    return true;
+  }
+  toast('该件来自旧记录汇总或不在可选记录中，无法单独撤销');
+  return false;
+}
+
+/* ---------- 设置页：工段模型管理 ---------- */
+
+function renderModelSettingsPanel() {
+  const info = $('#modelSettingsInfo');
+  const sel = $('#modelAreaSelect');
+  const status = $('#modelSettingsStatus');
+  const cur = modelAreaId();
+  if (info) info.textContent = `当前工段：${cur}`;
+  if (sel) {
+    const cached = readLsJson(MODEL_INDEX_CACHE_KEY, { areas: [] });
+    const areas = (cached && Array.isArray(cached.areas) && cached.areas.length) ? cached.areas : [{ id: cur, name: cur }];
+    sel.innerHTML = areas.map(a => `<option value="${esc(a.id)}" ${String(a.id) === cur ? 'selected' : ''}>${esc(a.name || a.id)}</option>`).join('');
+    if (!areas.some(a => String(a.id) === cur)) {
+      sel.insertAdjacentHTML('afterbegin', `<option value="${esc(cur)}" selected>${esc(cur)}</option>`);
+    }
+  }
+  if (status) {
+    const mf = readLsJson(modelManifestCacheKey(cur), null);
+    if (mf && mf.files) {
+      const total = mf.files.reduce((a, f) => a + (Number(f.size) || 0), 0);
+      status.textContent = `本地已有模型版本记录：${mf.version || '—'} · 约 ${(total / 1048576).toFixed(1)} MB（实际缓存以浏览器为准）`;
+    } else {
+      status.textContent = '还没有下载过该工段模型；首次打开 3D 选件时会联网下载。';
+    }
+  }
+}
+
+async function refreshModelSettings(showToast) {
+  const status = $('#modelSettingsStatus');
+  if (status) status.textContent = '正在检查模型更新…';
+  const idx = await fetchModelIndex(true);
+  const cur = modelAreaId();
+  const infoArea = (idx.areas || []).find(a => String(a.id) === cur);
+  const mf = readLsJson(modelManifestCacheKey(cur), null);
+  let msg;
+  if (!idx.online && !(idx.areas || []).length) msg = '当前离线，无法检查模型更新。';
+  else if (!infoArea) msg = '在线列表里没有当前工段，请到设置里重新选择工段。';
+  else if (mf && String(infoArea.version) !== String(mf.version)) msg = `发现新版本 ${infoArea.version}（本地 ${mf.version}），打开 3D 选件时会提示下载。`;
+  else if (mf) msg = `已是最新版本：${infoArea.version}`;
+  else msg = `线上可用模型版本：${infoArea.version}，首次打开 3D 选件时下载。`;
+  if (status) status.textContent = msg;
+  renderModelSettingsPanel();
+  if (status) status.textContent = msg;
+  if (showToast) toast(msg);
+}
+
+async function clearModelCaches() {
+  if (!('caches' in window)) { toast('当前浏览器不支持缓存管理'); return; }
+  if (!confirm('清除已下载的 3D 模型缓存？\n只删除模型文件，不影响日报数据；下次打开 3D 选件需重新联网下载。')) return;
+  try {
+    const names = await caches.keys();
+    let n = 0;
+    for (const name of names) {
+      if (name.startsWith('workload-models-')) { await caches.delete(name); n += 1; }
+    }
+    resetModelViewer();
+    toast(n ? `已清除 ${n} 个模型缓存` : '没有已下载的模型缓存');
+    renderModelSettingsPanel();
+  } catch (e) {
+    toast('清除失败');
+  }
+}
+
+function preloadModelIndex() {
+  fetchModelIndex(false).then(() => {
+    if (state.view === 'settings') renderModelSettingsPanel();
+  }).catch(() => {});
+}
+
+/* ---------- 3D 选件事件绑定 ---------- */
+
+function bindModelEvents() {
+  const openBtn = $('#openModelBtn');
+  if (openBtn) openBtn.addEventListener('click', openModelView);
+  const backBtn = $('#modelBackBtn');
+  if (backBtn) backBtn.addEventListener('click', closeModelView);
+
+  const dlBtn = $('#modelDownloadBtn');
+  if (dlBtn) dlBtn.addEventListener('click', () => { if (modelPromptAction) modelPromptAction(); });
+
+  $$('[data-mview]').forEach(btn => btn.addEventListener('click', () => setModelView(btn.dataset.mview)));
+
+  const cardBtn = $('#modelCardBtn');
+  if (cardBtn) cardBtn.addEventListener('click', () => {
+    const part = mv.selectedId ? mv.partsById.get(String(mv.selectedId)) : null;
+    if (part && part.selectable) addModelMainWithCheck(part);
+  });
+  const cardUndo = $('#modelCardUndo');
+  if (cardUndo) cardUndo.addEventListener('click', () => {
+    if (mv.selectedId) undoInstalledPart(mv.selectedId);
+  });
+
+  const toastUndo = $('#modelUndoBtn');
+  if (toastUndo) toastUndo.addEventListener('click', undoModelToast);
+  const toastClose = $('#modelToastClose');
+  if (toastClose) toastClose.addEventListener('click', () => { state.lastOp = null; hideModelToast(); });
+
+  const missAdd = $('#missAddBtn');
+  if (missAdd) missAdd.addEventListener('click', confirmModelDialogAdd);
+  const missIgnore = $('#missIgnoreBtn');
+  if (missIgnore) missIgnore.addEventListener('click', confirmModelDialogIgnore);
+  const missClose = $('#missClose');
+  if (missClose) missClose.addEventListener('click', confirmModelDialogIgnore);
+  const missList = $('#missList');
+  if (missList) missList.addEventListener('click', e => {
+    const btn = e.target.closest('[data-miss-locate]');
+    if (!btn) return;
+    focusModelPart(btn.dataset.missLocate || '');
+  });
+
+  const todayList = $('#todayModelList');
+  if (todayList) todayList.addEventListener('click', e => {
+    const btn = e.target.closest('[data-undo-part]');
+    if (!btn) return;
+    undoTodayPart(btn.dataset.undoPart || '');
+  });
+
+  const areaSel = $('#modelAreaSelect');
+  if (areaSel) areaSel.addEventListener('change', () => {
+    const v = String(areaSel.value || '').trim() || DEFAULT_MODEL_AREA;
+    db.settings.currentArea = v;
+    saveDb();
+    resetModelViewer();
+    renderModelSettingsPanel();
+    refreshTodayUI();
+    toast('已切换工段：' + v);
+  });
+  const refreshBtn = $('#modelRefreshBtn');
+  if (refreshBtn) refreshBtn.addEventListener('click', () => refreshModelSettings(true));
+  const openFromSettings = $('#modelOpenFromSettingsBtn');
+  if (openFromSettings) openFromSettings.addEventListener('click', openModelView);
+  const clearBtn = $('#modelClearCacheBtn');
+  if (clearBtn) clearBtn.addEventListener('click', clearModelCaches);
+
+  const clearModelCachesInData = $('#clearModelCachesBtn');
+  if (clearModelCachesInData) clearModelCachesInData.addEventListener('click', clearModelCachesEvent);
+
+  window.addEventListener('resize', () => {
+    if (!mv.open || !mv.renderer) return;
+    resizeModelCanvas();
+    renderModel();
+  });
+}
+
+function clearModelCachesEvent() {
+  clearModelCaches();
+}
+
 /* ================= 启动 ================= */
 
 function init() {
   bindEvents();
+  bindModelEvents();
   initKeyboardGuard();
   syncSettingsUI();
   updateNetBadge();
   loadToday(isoDate());
   showView('today');
   registerSW();
+  preloadModelIndex();
 }
 
 init();
