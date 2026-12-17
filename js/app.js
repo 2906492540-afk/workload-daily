@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.6.0';
+const APP_VERSION = 'v1.7.0';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -3415,6 +3415,50 @@ function updateModelUpdateBanner() {
   btn.hidden = true;
 }
 
+function bomCacheKey(areaId) { return 'workload-bom-' + areaId + '-v1'; }
+
+async function syncAreaFromBom(areaId, areaName) {
+  if (!areaId) return;
+  let data = null;
+  try {
+    const res = await fetch('./models/' + encodeURIComponent(areaId) + '/bom.json?ts=' + Date.now(), { cache: 'no-store' });
+    if (res.ok) {
+      data = await res.json();
+      if (data && Array.isArray(data.rows)) writeLsJson(bomCacheKey(areaId), data);
+    }
+  } catch (e) { /* 离线用缓存 */ }
+  if (!data) data = readLsJson(bomCacheKey(areaId), null);
+  if (!data || !Array.isArray(data.rows) || !data.rows.length) return;
+  const items = data.rows.map(r => ({
+    code: String(r.mark || '').trim(),
+    full: String(r.full || r.mark || '').trim(),
+    spec: String(r.spec || '').trim(),
+    length: Number(r.length) || 0,
+    qty: Number(r.qty) || 0,
+    single: Number(r.single) || 0,
+    total: Number(r.total) || 0
+  })).filter(it => it.code && it.qty > 0);
+  if (!items.length) return;
+  let area = (db.areas || []).find(a => String(a.id) === areaId)
+    || (db.areas || []).find(a => String(a.name || '').includes(areaId) || String(a.drawingNo || '').includes(areaId));
+  const now = new Date().toISOString();
+  if (!area) {
+    area = { id: areaId, name: (areaName || areaId), drawingNo: items[0].full || '', items, createdAt: now, updatedAt: now };
+    db.areas.push(area);
+  } else {
+    if (!area.id) area.id = areaId;
+    const existing = new Set((area.items || []).map(x => x.code));
+    const missing = items.filter(it => !existing.has(it.code));
+    if (!(area.items || []).length) area.items = items;
+    else if (missing.length) area.items = area.items.concat(missing);
+    if (!area.drawingNo) area.drawingNo = items[0].full || '';
+    area.updatedAt = now;
+  }
+  saveDb();
+  if (state.form && state.view === 'today') refreshTodayUI();
+  if (typeof renderAreas === 'function' && $('#areaList')) renderAreas();
+}
+
 async function fetchModelIndex(forceOnline) {
   let onlineAreas = null;
   if (navigator.onLine !== false || forceOnline) {
@@ -4163,6 +4207,7 @@ async function loadModelForView() {
     const want = modelAreaId();
     let info = areas.find(a => String(a.id) === want) || areas[0] || { id: want, name: want, version: '' };
     const areaId = String(info.id || want);
+    await syncAreaFromBom(areaId, info.name);
     const mfRes = await fetchModelManifest(areaId);
     const manifest = mfRes.manifest;
     if (!manifest || !Array.isArray(manifest.files)) {

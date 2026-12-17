@@ -19,6 +19,11 @@
    "url": "./model.glb",
    "size": 3055712,
    "sha256": "6a67e0137cec031e76c1914f7810d884791e3635ae4762ad885e4039c7045b44"
+  },
+  {
+   "url": "./bom.json",
+   "size": 17113,
+   "sha256": "3bf02ce633cb9becb9d44ec684b4f866898e76f99b95486b744a10a4dc34b55e"
   }
  ]
 }

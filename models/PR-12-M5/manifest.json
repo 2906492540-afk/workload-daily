@@ -1,0 +1,29 @@
+{
+ "area": "PR-12-M5",
+ "name": "PR-12-M5 钢结构",
+ "version": "20261217",
+ "generated": "2026-12-17T21:05:16",
+ "partsCount": 742,
+ "files": [
+  {
+   "url": "./parts.json",
+   "size": 319101,
+   "sha256": "ac68a507366b9a1b0dfd179b5808b98b5927b374445a38d9d66b04eddff2ea78"
+  },
+  {
+   "url": "./links.json",
+   "size": 181877,
+   "sha256": "071c40d8d5eb8759222dd0288231dff7bc5c461b558faecda9dd248a59062dde"
+  },
+  {
+   "url": "./model.glb",
+   "size": 1847604,
+   "sha256": "87974792e3089e4fd90552cc5970449be9a4a353ffac1b6dd302ad081ed62ef1"
+  },
+  {
+   "url": "./bom.json",
+   "size": 16507,
+   "sha256": "fce2659bea7fa125ac4af36e10a1b64969ce20ab8beede4b79e0b4c2cc646a50"
+  }
+ ]
+}

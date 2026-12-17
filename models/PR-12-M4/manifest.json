@@ -1,0 +1,29 @@
+{
+ "area": "PR-12-M4",
+ "name": "PR-12-M4 钢结构",
+ "version": "20261217",
+ "generated": "2026-12-17T20:52:52",
+ "partsCount": 1048,
+ "files": [
+  {
+   "url": "./parts.json",
+   "size": 444016,
+   "sha256": "2f51119088caee6f7f37101fac4b932d29734e50afbcae1dfb118ff6fa7e8b59"
+  },
+  {
+   "url": "./links.json",
+   "size": 249946,
+   "sha256": "abe80a7e29c672dd46505c9c463d2653084ffdf0f5a6462b19294c58f7919f8f"
+  },
+  {
+   "url": "./model.glb",
+   "size": 2677760,
+   "sha256": "8d5617515b5adec671262baa60da28a5eebc9a11918ed3df9687ccab71747edc"
+  },
+  {
+   "url": "./bom.json",
+   "size": 18248,
+   "sha256": "02ff905eff10eb5906a3e2bb9b3ff1c3a6fced9d0c267b5a6dcfb97092557ac8"
+  }
+ ]
+}

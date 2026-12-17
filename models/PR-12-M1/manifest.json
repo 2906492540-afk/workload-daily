@@ -1,0 +1,29 @@
+{
+ "area": "PR-12-M1",
+ "name": "PR-12-M1 钢结构",
+ "version": "20261217",
+ "generated": "2026-12-17T20:52:33",
+ "partsCount": 575,
+ "files": [
+  {
+   "url": "./parts.json",
+   "size": 247180,
+   "sha256": "18a9ac61aded08b648d97e29e21062069f35eb8fb8f5f66bb82411ff35feb023"
+  },
+  {
+   "url": "./links.json",
+   "size": 144709,
+   "sha256": "d86753e6c55b372b4a90e03e0b932b2b204c2214430352a7aa693594e21ab4de"
+  },
+  {
+   "url": "./model.glb",
+   "size": 1395832,
+   "sha256": "b656d4076dfd35e793268e1ad80983a0aa4e7371ffa997676e7f446d18b6f1c3"
+  },
+  {
+   "url": "./bom.json",
+   "size": 11073,
+   "sha256": "2dbead73f78feaf5be3104c4b2cdbec8b02df792cf5a0b9af79e5536a189b6fe"
+  }
+ ]
+}

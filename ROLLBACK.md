@@ -8,7 +8,8 @@
 | `v1.3.0` | 中文日报工作台 P0（任务型工程量、问题与报验、吨位进度、明日安排联动、配置化设置、人工机具自动带入；并保留 v1.2 兼容字段） | v3 | commit `b4d7f2f` |
 | `v1.4.0` | 人工恢复 v1.2 分队 (主体/起重)·人种·加班结构；区域进度 UI 修复并移入「三、工程量」卡片末；日报工程量末尾输出区域统计 | v3 | commit `140bc3e` |
 | `v1.5.0` | 3D 选件（PR-12-M2 模型包、漏检弹窗、撤销、已装台账、安装指引、今日模型选件写入日报）、全量 BOM 图纸选件、kg/t 单位显示修复 | v4 | commit `feca775` |
-| `v1.6.0` | 安装指导卡（方向箭头、配套连接件列表/定位闪烁、定位按钮）；模型更新横幅、离线下载提示、工段管理、发布工具 | v4 | 当前 `main` 分支 |
+| `v1.6.0` | 安装指导卡（方向箭头、配套连接件列表/定位闪烁、定位按钮）；模型更新横幅、离线下载提示、工段管理、发布工具 | v4 | commit `b8a6548` |
+| `v1.7.0` | 5 个工段 3D 选件包（PR-12-M1 ~ M5）；打开 / 切换工段自动从 bom.json 建立区域图纸清单（无需导入 PDF） | v4 | 当前 `main` 分支 |
 | `v1.5.1` | 修复 3D 点选错位（三角形索引）；自动补漏清单勾选 + 3D 闪烁 | v4 | commit `9900fe5` |
 | `v1.3.0` 及以后 | 新增「版本与回退」设置卡、`scripts/rollback.sh`、本说明 | — | 已推送到 GitHub Pages |
 
@@ -50,19 +51,19 @@ scripts/rollback.sh to-v1.2       # 等价于上面的 git revert；也可：scr
 - 等 GitHub Pages 部署完成（通常 1–2 分钟）后验证：打开站点，进入「设置」，版本号应显示回退后的旧版界面（无「版本与回退」卡）。
 - 手机端：关闭桌面图标 App 再打开；或在页面里刷新两次；或在旧版里没有任何更新按钮时，等 Service Worker 自动更新（导航请求会先拿新版本，再重载一次生效）。如有疑问，可在浏览器/App 设置里清除该站点缓存后重新打开（**不要清除站点数据**，否则本地日报会被清掉！）。
 
-## 三、重新上线 v1.6.0
+## 三、重新上线 v1.7.0
 
 > 注意：回退到 v1.2.0 后，工作区里的 `scripts/rollback.sh` 也会随之被撤销（它最早属于 v1.3.0）。重新上线前先从标签取回脚本（或在回退前把它复制到仓库外留存）：
 
 ```bash
-git show v1.6.0:scripts/rollback.sh > /tmp/rollback.sh
+git show v1.7.0:scripts/rollback.sh > /tmp/rollback.sh
 bash /tmp/rollback.sh re-release
 ```
 
 或手工（按「新 → 旧」顺序撤销回退提交）：
 
 ```bash
-git log --format=%H --grep='^Revert "' v1.6.0..main   # 得到回退提交列表（最新在前）
+git log --format=%H --grep='^Revert "' v1.7.0..main   # 得到回退提交列表（最新在前）
 git revert --no-edit <上面列出的提交...>
 git push origin main
 ```
@@ -72,5 +73,5 @@ git push origin main
 - 查看状态：`scripts/rollback.sh status`
 - 验证代码：`node --check js/app.js`；兼容测试（jsdom）：`node test_rollback.mjs` → 20 项全部通过（旧版本字段双写/主数据、首次自动备份、旧版读取 v3 数据并生成日报、旧版保存后再被新版迁移）。
 - 回退到其他标签：`scripts/rollback.sh to <tag>`；重新上线其他版本：`RELEASE_TAG=v1.x.0 scripts/rollback.sh re-release`。
-- 刷新缓存：修改 `js/app.js`、`css/style.css` 等资源后，必须同步改 `sw.js` 的 `VERSION`，否则已安装用户会继续用旧缓存。当前为 `v1.6.0`；回退到 v1.2.0 后旧版为 `v1.2.0`，重新上线时脚本默认回到 `v1.6.0`（也可用 `RELEASE_TAG=v1.5.1` 指定其他版本）。
+- 刷新缓存：修改 `js/app.js`、`css/style.css` 等资源后，必须同步改 `sw.js` 的 `VERSION`，否则已安装用户会继续用旧缓存。当前为 `v1.7.0`；回退到 v1.2.0 后旧版为 `v1.2.0`，重新上线时脚本默认回到 `v1.7.0`（也可用 `RELEASE_TAG=v1.5.1` 指定其他版本）。
 - 回退到 v1.4.0（仅撤销 v1.5 的改动）：`scripts/rollback.sh to v1.4.0`；此时旧版看不到 3D 选件明细，但人工 / 机具 / 日报仍可正常使用。
