@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.7.0';
+const APP_VERSION = 'v1.8.0';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -199,6 +199,8 @@ function normalizeSettings(raw) {
   s.machineCatalog = normalizeMachineCatalog(s.machineCatalog);
   s.taskCatalog = normalizeTaskCatalog(s.taskCatalog);
   s.currentArea = String(s.currentArea || DEFAULT_MODEL_AREA).trim() || DEFAULT_MODEL_AREA;
+  s.theme = s.theme === 'dark' ? 'dark' : 'light';
+  s.largeFont = !!s.largeFont;
   return s;
 }
 
@@ -211,7 +213,9 @@ function emptyDb() {
       units: [...DEFAULT_UNITS],
       machineCatalog: DEFAULT_MACHINE_CATALOG.map(m => ({ ...m })),
       taskCatalog: DEFAULT_TASK_CATALOG.map(t => ({ ...t })),
-      currentArea: DEFAULT_MODEL_AREA
+      currentArea: DEFAULT_MODEL_AREA,
+      theme: 'light',
+      largeFont: false
     },
     areas: [],
     records: [],
@@ -331,7 +335,8 @@ let state = {
   lastOutput: '',
   dirty: false,
   copiedFrom: '',
-  lastOp: null
+  lastOp: null,
+  progressArea: 'all'
 };
 let draftTimer = null;
 
@@ -1052,10 +1057,13 @@ function savingDraftNow() {
   f.updatedAt = Date.now();
   db.drafts[f.date] = f;
   saveDb();
+  state.dirty = false;
+  updateLastSaved();
 }
 
 function scheduleDraft() {
   state.dirty = true;
+  updateLastSaved();
   clearTimeout(draftTimer);
   draftTimer = setTimeout(savingDraftNow, 350);
 }
@@ -1100,6 +1108,7 @@ function loadToday(date) {
   state.baseInstalled = computeInstalledMap(state.editingId);
   refreshTodayUI();
   state.dirty = false;
+  updateLastSaved();
 
   if (rec && !useDraft) {
     showOutput(buildReportText(rec));
@@ -1133,6 +1142,9 @@ function refreshTodayUI() {
   renderDerived();
   renderTodayModelPanel();
   updateHeaderTitle();
+  updateAreaBadge();
+  updateLastSaved();
+  decorateSteppers($('#view-today'));
 }
 
 function setLaborInputs() {
@@ -1721,12 +1733,18 @@ function generateFromForm() {
   state.dirty = false;
   state.copiedFrom = '';
   refreshTodayUI();
+  updateLastSaved();
 
   const text = buildReportText(rec);
   showOutput(text);
   toast('已保存并生成日报');
 
   const out = $('#reportOutputWrap');
+  if (out) {
+    out.classList.remove('flash');
+    void out.offsetWidth;
+    out.classList.add('flash');
+  }
   if (out && out.scrollIntoView) out.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
@@ -1861,9 +1879,59 @@ function recordBrief(rec) {
   return s;
 }
 
+function areaStatusLabel(st) {
+  return st === 'installing' ? '安装中' : st === 'pending_inspection' ? '安装完成待报验' : st === 'accepted' ? '报验通过' : '';
+}
+
+function dailyAddedStats() {
+  const recs = [...db.records].sort((a, b) =>
+    String(a.date).localeCompare(String(b.date)) ||
+    String(a.updatedAt || 0).localeCompare(String(b.updatedAt || 0)));
+  const installed = new Map();
+  const seen = new Set();
+  const areaById = new Map(db.areas.map(a => [String(a.id), a]));
+  const out = [];
+  for (const rec of recs) {
+    if (seen.has(rec.date)) continue;
+    seen.add(rec.date);
+    let qty = 0, weight = 0;
+    const codes = new Set();
+    for (const w of (rec.works || [])) {
+      const aid = String(w.areaId || '');
+      const area = areaById.get(aid);
+      if (!area) continue;
+      if (!installed.has(aid)) installed.set(aid, new Map());
+      const im = installed.get(aid);
+      const items = area.items || [];
+      const totalByCode = new Map();
+      for (const it of items) totalByCode.set(it.code, it);
+      for (const code of (w.codes || [])) {
+        const it = totalByCode.get(code);
+        if (!it) continue;
+        const limit = Math.max(0, Math.round(Number(it.qty) || 0));
+        const cur = im.get(code) || 0;
+        if (cur >= limit) continue;
+        im.set(code, cur + 1);
+        qty += 1;
+        weight += limit > 0 ? (Number(it.total) || 0) / limit : 0;
+        codes.add(code);
+      }
+    }
+    out.push({ date: rec.date, qty, weight, codes, record: rec });
+  }
+  return out;
+}
+
 function renderProgress() {
   const el = $('#progressContent');
   if (!el) return;
+  const filter = $('#progressAreaFilter');
+  const curFilter = String(state.progressArea || 'all');
+  if (filter) {
+    filter.innerHTML = '<option value="all">全部工段</option>' + db.areas.map(a =>
+      `<option value="${esc(a.id)}" ${curFilter === a.id ? 'selected' : ''}>${esc(a.name || a.id)}</option>`).join('');
+    filter.value = (curFilter !== 'all' && db.areas.some(a => a.id === curFilter)) ? curFilter : 'all';
+  }
   if (!db.areas.length) {
     el.innerHTML = `<div class="card"><div class="empty-tip">还没有导入图纸清单，暂无累计数据。<br>
       <button type="button" class="btn small" data-goto="data" style="margin-top:8px">去导入图纸 PDF</button></div></div>`;
@@ -1871,12 +1939,12 @@ function renderProgress() {
   }
 
   const installedMap = computeInstalledMap(null);
+  const areasToShow = db.areas.filter(a => curFilter === 'all' || a.id === curFilter);
   const areaStats = [];
   let totalCodes = 0, totalDoneCodes = 0;
   let totalQty = 0, totalDoneQty = 0;
   let totalWeight = 0, totalDoneWeight = 0;
-
-  for (const area of db.areas) {
+  for (const area of areasToShow) {
     const p = progressForArea(area, installedMap, []);
     areaStats.push({ area, p });
     totalCodes += p.totalCodes;
@@ -1887,21 +1955,47 @@ function renderProgress() {
     totalDoneWeight += p.doneWeight;
   }
 
+  const latestStatus = new Map();
+  const sortedRecs = [...db.records].sort((a, b) =>
+    String(a.date).localeCompare(String(b.date)) ||
+    String(a.updatedAt || 0).localeCompare(String(b.updatedAt || 0)));
+  for (const rec of sortedRecs) {
+    for (const [aid, st] of Object.entries(rec.areaStatus || {})) latestStatus.set(String(aid), st);
+  }
+
   const w = weeklyStats();
   const records = [...db.records].sort((a, b) =>
     String(b.date).localeCompare(String(a.date)) ||
     String(b.updatedAt || 0).localeCompare(String(a.updatedAt || 0))
   );
 
+  const addedByDate = new Map(dailyAddedStats().map(x => [x.date, x]));
+  const days = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const key = isoDate(d);
+    const ad = addedByDate.get(key);
+    days.push({ key, weight: ad ? ad.weight : 0, qty: ad ? ad.qty : 0 });
+  }
+  const maxDayWeight = Math.max(1, ...days.map(d => d.weight));
+  const weekChart = `<div class="week-chart">${days.map(d =>
+    `<div class="week-col"><div class="week-bar" style="height:${Math.max(4, Math.round(d.weight / maxDayWeight * 100))}%" title="${d.key} ${fmtTon(d.weight / 1000)} t"></div><span>${d.key.slice(5).replace('-', '.')}</span><em>${d.weight ? fmtTon(d.weight / 1000) : ''}</em></div>`).join('')}</div>`;
+
   let html = `
     <div class="card">
-      <div class="card-head"><h2>总体进度</h2><span class="hint-inline">${db.areas.length} 个区域</span></div>
+      <div class="card-head"><h2>总体进度</h2><span class="hint-inline">${areasToShow.length} 个区域</span></div>
       <div class="stat-grid">
         <div class="stat"><b>${totalDoneCodes} / ${totalCodes}</b><span>完成编号（${pctText(totalDoneCodes, totalCodes)}%）</span></div>
         <div class="stat"><b>${fmtNum(totalDoneQty)} / ${fmtNum(totalQty)}</b><span>完成件数（${pctText(totalDoneQty, totalQty)}%）</span></div>
         <div class="stat"><b>${fmtTon(totalDoneWeight / 1000)} t</b><span>完成重量 / 总重 ${fmtTon(totalWeight / 1000)} t</span></div>
         <div class="stat"><b>${pctText(totalDoneWeight, totalWeight)}%</b><span>重量进度</span></div>
       </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>近 7 天新增吨位</h2><span class="hint-inline">按编号完成折算</span></div>
+      ${weekChart}
+      <div class="hint">柱子上方数字单位 t（今日新增 = 当天成功保存的日报里新完成的编号折算重量）。</div>
     </div>
     <div class="card">
       <div class="card-head"><h2>本周新增</h2><span class="hint-inline">${fmtDateDot(w.start)} – ${fmtDateDot(w.end)}</span></div>
@@ -1922,20 +2016,24 @@ function renderProgress() {
       return qty > 0 && (p.installed.get(c) || 0) >= qty;
     }).sort(compareCodes);
     const remainCodes = valid.filter(c => !doneCodes.includes(c)).sort(compareCodes);
+    const st = latestStatus.get(String(area.id)) || '';
+    const stLabel = areaStatusLabel(st);
+    const barCls = st === 'accepted' ? 'bar bar-accepted' : st === 'pending_inspection' ? 'bar bar-pending' : 'bar';
     html += `
-      <div class="card area-card">
-        <h3>${esc(area.name)} <small>${esc(area.drawingNo || '')}</small></h3>
+      <div class="card area-card status-${st || 'none'}">
+        <div class="card-head"><h3>${esc(area.name)} <small>${esc(area.drawingNo || '')}</small></h3>
+          ${stLabel ? `<span class="area-stat-status ${st === 'accepted' ? 'accepted' : st === 'pending_inspection' ? 'pending' : ''}">${esc(stLabel)}</span>` : ''}</div>
         <div class="progress-line">
           <div class="progress-label"><span>编号</span><b>${p.doneCodes}/${p.totalCodes}（${pctText(p.doneCodes, p.totalCodes)}%）</b></div>
-          <div class="bar"><i style="width:${pctNum(p.doneCodes, p.totalCodes).toFixed(1)}%"></i></div>
+          <div class="${barCls}"><i style="width:${pctNum(p.doneCodes, p.totalCodes).toFixed(1)}%"></i></div>
         </div>
         <div class="progress-line">
           <div class="progress-label"><span>件数</span><b>${fmtNum(p.doneQty)}/${fmtNum(p.totalQty)}（${pctText(p.doneQty, p.totalQty)}%）</b></div>
-          <div class="bar"><i style="width:${pctNum(p.doneQty, p.totalQty).toFixed(1)}%"></i></div>
+          <div class="${barCls}"><i style="width:${pctNum(p.doneQty, p.totalQty).toFixed(1)}%"></i></div>
         </div>
         <div class="progress-line">
           <div class="progress-label"><span>重量</span><b>${fmtTon(p.doneWeight / 1000)}/${fmtTon(p.totalWeight / 1000)} t（${pctText(p.doneWeight, p.totalWeight)}%）</b></div>
-          <div class="bar"><i style="width:${pctNum(p.doneWeight, p.totalWeight).toFixed(1)}%"></i></div>
+          <div class="${barCls}"><i style="width:${pctNum(p.doneWeight, p.totalWeight).toFixed(1)}%"></i></div>
         </div>
         <details class="fold">
           <summary>已完成编号（${doneCodes.length}）</summary>
@@ -2285,8 +2383,10 @@ function syncSettingsUI() {
   const units = $('#settingsUnits');
   if (units) units.value = (db.settings.units || []).join('、');
   renderTaskCatalogEditor(db.settings.taskCatalog || DEFAULT_TASK_CATALOG);
+  applyDisplayPrefs();
   renderModelSettingsPanel();
   updateHeaderTitle();
+  updateAreaBadge();
 }
 
 function taskTypeEditorRowHTML(t) {
@@ -3364,7 +3464,10 @@ const mv = {
   flashTimer: null,
   leak: null,
   miss: null,
-  toastSnapshot: null
+  toastSnapshot: null,
+  filterRest: false,
+  selectionBox: null,
+  legendMode: ''
 };
 let modelPromptAction = null;
 let modelIndexAreas = [];
@@ -3652,6 +3755,7 @@ function resetModelViewer() {
   mv.areaId = ''; mv.version = ''; mv.manifest = null;
   mv.miss = null; mv.toastSnapshot = null;
   mv.cardConnFocus = ''; mv.lastCardId = ''; mv.dirArrow = null;
+  mv.selectionBox = null; mv.filterRest = false; mv.legendMode = '';
   clearFlashMarkers();
   mv.markerTex = null;
 }
@@ -3728,7 +3832,7 @@ function applyModelColors() {
   for (let i = 0; i < mv.parts.length; i++) {
     const p = mv.parts[i];
     const id = String(p.id);
-    let col = mv.green.has(id) ? GREEN : ((mv.todayIds.has(id) || mv.selectedId === id) ? YELLOW : BLUE);
+    let col = mv.green.has(id) ? (mv.filterRest ? [0.78, 0.82, 0.86] : GREEN) : ((mv.todayIds.has(id) || mv.selectedId === id) ? YELLOW : BLUE);
     if (flashSet && flashSet.has(id) && mv.flashOn) col = FLASH;
     const v0 = Math.max(0, Number(p.vstart) || 0);
     const vn = Math.max(0, Number(p.vcount) || 0);
@@ -4004,6 +4108,7 @@ function hideModelPickHint() {
 
 function selectModelPart(partId) {
   mv.selectedId = partId ? String(partId) : null;
+  updateModelSelectionBox();
   updateModelCard();
   applyModelColors();
   renderModel();
@@ -4119,9 +4224,9 @@ function updateModelLegend() {
   }
   const rest = Math.max(0, mv.parts.length - green - today);
   el.innerHTML =
-    `<span><i class="lg-dot" style="background:#7d9ab5"></i>未装 ${rest}</span>` +
-    `<span><i class="lg-dot" style="background:#f0b429"></i>今日 ${today}</span>` +
-    `<span><i class="lg-dot" style="background:#3fb56b"></i>已装 ${green}</span>`;
+    `<span data-legend="rest" class="${mv.filterRest ? 'lg-active' : ''}"><i class="lg-dot" style="background:#7d9ab5"></i>未装 ${rest}</span>` +
+    `<span data-legend="today"><i class="lg-dot" style="background:#f0b429"></i>今日 ${today}</span>` +
+    `<span data-legend="green"><i class="lg-dot" style="background:#3fb56b"></i>已装 ${green}</span>`;
 }
 
 function updateModelCard() {
@@ -4191,9 +4296,12 @@ function syncModelSelectionState() {
     mv.green = greenSetForModel({ parts: mv.parts }, installed);
   }
   if (mv.selectedId && !mv.partsById.has(String(mv.selectedId))) mv.selectedId = null;
+  updateModelSelectionBox();
   applyModelColors();
   updateModelCard();
   updateModelLegend();
+  updateLeakButton();
+  refreshLegendPanel();
 }
 
 async function loadModelForView() {
@@ -4307,8 +4415,13 @@ async function loadModelFromCacheAndRender(areaId, version, manifest) {
   computeModelBounds();
   setModelView('iso');
   mv.loaded = true;
+  mv.filterRest = false;
+  mv.legendMode = '';
+  closeLegendPanel();
+  const srEl = $('#modelSearchResults'); if (srEl) { srEl.hidden = true; srEl.innerHTML = ''; }
+  const siEl = $('#modelSearchInput'); if (siEl) siEl.value = '';
   const title = $('#modelTitle');
-  if (title) title.textContent = `3D 选件 · ${areaId}`;
+  if (title) title.innerHTML = `3D 选件 · ${esc(areaId)} <span class="mt-caret">▾</span>`;
   if (loading) loading.hidden = true;
   hideModelPrompt();
   bindModelCanvasEventsOnce();
@@ -4328,6 +4441,7 @@ async function openModelView() {
   if (card) card.hidden = true;
   clearModelDirectionArrow();
   hideModelDialog();
+  closeLegendPanel();
   if (!mv.loaded) {
     await loadModelForView();
   } else {
@@ -4343,6 +4457,8 @@ function closeModelView() {
   if (sec) sec.hidden = true;
   mv.open = false;
   stopModelFlash();
+  closeLegendPanel();
+  const srClose = $('#modelSearchResults'); if (srClose) srClose.hidden = true;
   mv.leak = null;
   const leakPanel = $('#leakPanel');
   if (leakPanel) leakPanel.hidden = true;
@@ -4510,6 +4626,7 @@ function computeModelLeakItems() {
     for (const c of missing) {
       const cid = String(c.id || c.partId || '');
       if (!cid) continue;
+      if (!connectorOwnersInstalled(cid, todayIds, mv.green)) continue;
       const qty = Math.max(1, Math.round(Number(c.qty) || 1));
       const key = [ownerMark, c.kind || '', c.spec || '', qty].join('|');
       if (!groups.has(key)) {
@@ -4554,9 +4671,10 @@ function openModelLeakPanel() {
       const p = mv.partsById.get(String(e.id));
       return p && p.selectable;
     }).length;
-    toast(mains ? '今天的选件都补齐了，没有漏掉的小件' : '今天还没有加入主件，先点选主件加入今日');
+    toast(mains ? '没有可补的小件（连接件要它连接的主件都已安装才算漏）' : '今天还没有加入主件，先点选主件加入今日');
     return;
   }
+  closeLegendPanel();
   mv.leak = { open: true, collapsed: false, items, checked: new Set() };
   renderLeakPanel();
   stopModelFlash();
@@ -4612,8 +4730,10 @@ function renderLeakPanel() {
     }).join('');
     const addBtn = $('#leakAddBtn');
     if (addBtn) {
+      let selQty = 0;
+      for (const it of lk.items) if (lk.checked.has(it.key)) selQty += (Number(it.qty) || 1) * (it.ids.length || 1);
       addBtn.disabled = lk.checked.size === 0;
-      addBtn.textContent = lk.checked.size ? `加入所选（${lk.checked.size} 项）` : '加入所选';
+      addBtn.textContent = lk.checked.size ? `加入所选（${lk.checked.size} 项 / ${fmtNum(selQty)} 件）` : '加入所选';
     }
   }
 }
@@ -4871,13 +4991,7 @@ function bindModelEvents() {
 
   const areaSel = $('#modelAreaSelect');
   if (areaSel) areaSel.addEventListener('change', () => {
-    const v = String(areaSel.value || '').trim() || DEFAULT_MODEL_AREA;
-    db.settings.currentArea = v;
-    saveDb();
-    resetModelViewer();
-    renderModelSettingsPanel();
-    refreshTodayUI();
-    toast('已切换工段：' + v);
+    switchModelArea(areaSel.value);
   });
   const refreshBtn = $('#modelRefreshBtn');
   if (refreshBtn) refreshBtn.addEventListener('click', () => refreshModelSettings(true));
@@ -4900,12 +5014,457 @@ function clearModelCachesEvent() {
   clearModelCaches();
 }
 
+/* ================= v1.8 交互增强 ================= */
+
+const AREA_STATUS_NAMES = { installing: '安装中', pending_inspection: '安装完成待报验', accepted: '报验通过' };
+
+function updateLastSaved() {
+  const el = $('#lastSaved');
+  if (!el) return;
+  if (state.dirty) { el.textContent = '有未保存修改'; el.classList.add('dirty'); return; }
+  el.classList.remove('dirty');
+  if (!state.form) { el.textContent = ''; return; }
+  const rec = state.editingId ? db.records.find(r => r.id === state.editingId) : null;
+  if (rec) {
+    const d = new Date(Number(rec.updatedAt) || 0);
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    el.textContent = `已保存 ${hh}:${mm}`;
+  } else {
+    el.textContent = '尚未保存';
+  }
+}
+
+function applyDisplayPrefs() {
+  const dark = db.settings.theme === 'dark';
+  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  document.body.classList.toggle('large-font', !!db.settings.largeFont);
+  const dt = $('#darkModeToggle');
+  if (dt) dt.checked = dark;
+  const lt = $('#largeFontToggle');
+  if (lt) lt.checked = !!db.settings.largeFont;
+}
+
+function decorateSteppers(root) {
+  if (!root) return;
+  root.querySelectorAll('.num-box input[type="number"]').forEach(inp => {
+    if (inp.dataset.stepper) return;
+    inp.dataset.stepper = '1';
+    const box = inp.parentElement;
+    const step = document.createElement('span');
+    step.className = 'stepper';
+    const minus = document.createElement('button');
+    minus.type = 'button'; minus.className = 'step-btn'; minus.textContent = '−'; minus.setAttribute('aria-label', '减少');
+    const plus = document.createElement('button');
+    plus.type = 'button'; plus.className = 'step-btn'; plus.textContent = '+'; plus.setAttribute('aria-label', '增加');
+    box.insertBefore(step, inp);
+    step.appendChild(minus); step.appendChild(inp); step.appendChild(plus);
+    const apply = (delta) => {
+      const stepVal = Math.abs(parseFloat(inp.step || '1')) || 1;
+      let v = parseFloat(inp.value);
+      if (!isFinite(v)) v = 0;
+      v = Math.max(0, Math.round((v + delta * stepVal) * 1000) / 1000);
+      inp.value = String(v);
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    minus.addEventListener('click', () => apply(-1));
+    plus.addEventListener('click', () => apply(1));
+  });
+}
+
+function updateAreaBadge() {
+  const el = $('#areaBadge');
+  if (!el) return;
+  el.textContent = db.settings.currentArea || DEFAULT_MODEL_AREA;
+}
+
+function switchModelArea(id) {
+  const v = String(id || '').trim() || DEFAULT_MODEL_AREA;
+  db.settings.currentArea = v;
+  saveDb();
+  resetModelViewer();
+  closeAreaSheet();
+  renderModelSettingsPanel();
+  refreshTodayUI();
+  updateAreaBadge();
+  toast('已切换工段：' + v);
+}
+
+function renderAreaSheet() {
+  const list = $('#areaSheetList');
+  if (!list) return;
+  const cur = modelAreaId();
+  const cached = readLsJson(MODEL_INDEX_CACHE_KEY, { areas: [] });
+  let areas = (cached && Array.isArray(cached.areas)) ? cached.areas.slice() : [];
+  if (!areas.some(a => String(a.id) === cur)) areas.unshift({ id: cur, name: cur });
+  const mf = readLsJson(modelManifestCacheKey(cur), null);
+  list.innerHTML = areas.map(a => {
+    const id = String(a.id);
+    const isCur = id === cur;
+    const cachedMf = readLsJson(modelManifestCacheKey(id), null);
+    const downloaded = !!(cachedMf && cachedMf.files);
+    const size = Number(a.size) || 0;
+    const tags = [];
+    if (isCur) tags.push('<span class="ao-tag">当前</span>');
+    tags.push(downloaded ? '<span class="ao-tag">已下载</span>' : '<span class="ao-tag off">未下载</span>');
+    if (size) tags.push(`<span class="ao-tag off">${(size / 1048576).toFixed(1)} MB</span>`);
+    return `<button type="button" class="area-opt ${isCur ? 'cur' : ''}" data-area-switch="${esc(id)}">
+      <span class="ao-main"><b>${esc(a.name || id)}</b><small>${esc(a.version ? '模型版本 ' + a.version : '')}</small></span>
+      <span class="ao-tags">${tags.join('')}</span>
+    </button>`;
+  }).join('');
+}
+
+function openAreaSheet() {
+  if (mv.open) return;
+  renderAreaSheet();
+  const sheet = $('#areaSheet');
+  if (sheet) sheet.hidden = false;
+}
+
+function closeAreaSheet() {
+  const sheet = $('#areaSheet');
+  if (sheet) sheet.hidden = true;
+}
+
+function modelSearchText(p) {
+  return [p.mark, p.spec, p.kind, partKindLabel(p.kind), p.axis, p.elevation, p.orientText]
+    .filter(Boolean).join(' ').toLowerCase();
+}
+
+function searchModelParts(q) {
+  const query = String(q || '').trim().toLowerCase();
+  if (!query) return [];
+  const tokens = query.split(/\s+/).filter(Boolean);
+  const hits = [];
+  for (const p of mv.parts) {
+    if (!p.selectable) continue;
+    const text = modelSearchText(p);
+    if (tokens.every(t => text.includes(t))) hits.push(p);
+  }
+  hits.sort((a, b) => {
+    const am = String(a.mark || '').toLowerCase().indexOf(query) === 0 ? 0 : 1;
+    const bm = String(b.mark || '').toLowerCase().indexOf(query) === 0 ? 0 : 1;
+    return am - bm || String(a.mark || '').localeCompare(String(b.mark || ''), 'zh');
+  });
+  return hits.slice(0, 24);
+}
+
+function renderModelSearchResults() {
+  const input = $('#modelSearchInput');
+  const box = $('#modelSearchResults');
+  if (!input || !box) return;
+  const q = input.value.trim();
+  if (!q) { box.hidden = true; box.innerHTML = ''; return; }
+  const hits = searchModelParts(q);
+  box.hidden = false;
+  box.innerHTML = hits.length ? hits.map(p => {
+    const sub = [p.spec || '', p.length ? '长 ' + fmtNum(p.length) : '', p.axis ? '轴 ' + p.axis : ''].filter(Boolean).join(' · ');
+    return `<button type="button" class="msr-item" data-search-part="${esc(p.id)}"><b>${esc(p.mark || partKindLabel(p.kind))}</b><span>${esc(sub)}</span></button>`;
+  }).join('') : '<div class="msr-empty">未找到匹配的主件</div>';
+}
+
+function closeModelSearchResults() {
+  const box = $('#modelSearchResults');
+  if (box) { box.hidden = true; box.innerHTML = ''; }
+}
+
+function pickSearchResult(partId) {
+  const p = mv.partsById.get(String(partId));
+  if (!p) return;
+  selectModelPart(p.id);
+  focusModelPart(p.id);
+  closeModelSearchResults();
+}
+
+function legendPartsFor(mode) {
+  if (mode === 'today') return mv.parts.filter(p => mv.todayIds.has(String(p.id)));
+  if (mode === 'green') return mv.parts.filter(p => mv.green.has(String(p.id)));
+  if (mode === 'rest') return mv.parts.filter(p => !mv.green.has(String(p.id)) && !mv.todayIds.has(String(p.id)));
+  return [];
+}
+
+function renderLegendPanel() {
+  const panel = $('#legendPanel');
+  if (!panel) return;
+  const mode = mv.legendMode || '';
+  if (!mode) { panel.hidden = true; return; }
+  const title = $('#legendTitle');
+  const list = $('#legendList');
+  const names = { today: '今日已选', green: '已装', rest: '未装' };
+  if (title) title.textContent = names[mode] || '';
+  const items = legendPartsFor(mode);
+  if (list) {
+    list.innerHTML = items.length ? items.map(p => {
+      const sub = [p.spec || '', p.length ? '长 ' + fmtNum(p.length) : '', p.axis ? '轴 ' + p.axis : ''].filter(Boolean).join(' · ');
+      return `<div class="legend-row"><button type="button" class="btn small" data-legend-part="${esc(p.id)}">${esc(p.mark || partKindLabel(p.kind))}</button><span>${esc(sub)}</span></div>`;
+    }).join('') : '<div class="empty-tip">暂无构件</div>';
+  }
+  panel.hidden = false;
+}
+
+function legendDotColor(mode) {
+  return mode === 'today' ? '#f0b429' : mode === 'green' ? '#3fb56b' : '#7d9ab5';
+}
+
+function openLegendPanel(mode) {
+  if (!mv.loaded) return;
+  if (mv.legendMode === mode) { closeLegendPanel(); return; }
+  if (mv.leak && mv.leak.open) closeModelLeakPanel();
+  mv.legendMode = mode;
+  mv.filterRest = mode === 'rest';
+  renderLegendPanel();
+  applyModelColors();
+  renderModel();
+  updateModelLegend();
+}
+
+function closeLegendPanel() {
+  const was = mv.legendMode;
+  mv.legendMode = '';
+  const panel = $('#legendPanel');
+  if (panel) panel.hidden = true;
+  if (was && mv.filterRest) {
+    mv.filterRest = false;
+    applyModelColors();
+    renderModel();
+    updateModelLegend();
+  }
+}
+
+function refreshLegendPanel() {
+  if (mv.legendMode) renderLegendPanel();
+}
+
+function updateModelSelectionBox() {
+  const TH = window.THREE;
+  if (!TH || !mv.scene) return;
+  if (mv.selectionBox) {
+    try { mv.scene.remove(mv.selectionBox); } catch (e) {}
+    try { if (mv.selectionBox.geometry) mv.selectionBox.geometry.dispose(); } catch (e) {}
+    try { if (mv.selectionBox.material) mv.selectionBox.material.dispose(); } catch (e) {}
+    mv.selectionBox = null;
+  }
+  if (!mv.selectedId) return;
+  const p = mv.partsById.get(String(mv.selectedId));
+  if (!p || !Array.isArray(p.bbox) || p.bbox.length < 6) return;
+  const box = new TH.Box3(
+    new TH.Vector3(p.bbox[0], p.bbox[1], p.bbox[2]),
+    new TH.Vector3(p.bbox[3], p.bbox[4], p.bbox[5])
+  );
+  box.expandByScalar(30);
+  const helper = new TH.Box3Helper(box, 0xffffff);
+  if (helper.material) {
+    helper.material.depthTest = false;
+    helper.material.transparent = true;
+    helper.material.opacity = 0.95;
+    helper.renderOrder = 950;
+  }
+  mv.selectionBox = helper;
+  mv.scene.add(helper);
+}
+
+function updateLeakButton() {
+  const btn = $('#modelLeakBtn');
+  if (!btn) return;
+  const mains = (state.form && state.form.parts || []).filter(e => {
+    const p = mv.partsById.get(String(e.id));
+    return p && p.selectable;
+  }).length;
+  if (!mains) { btn.textContent = '自动补漏'; return; }
+  const items = computeModelLeakItems();
+  const stats = leakStats(items);
+  btn.textContent = stats.total ? `自动补漏 ${fmtNum(stats.total)}` : '已补齐';
+}
+
+function connectorOwnersInstalled(connectorId, todayIds, green) {
+  const owners = ownerMainsForConnector(connectorId);
+  if (!owners.length) return true;
+  for (const mid of owners) {
+    const m = mv.partsById.get(String(mid));
+    if (!m) continue;
+    const id = String(m.id);
+    if (!(todayIds.has(id) || green.has(id))) return false;
+  }
+  return true;
+}
+
+function buildTodayPartsText() {
+  const f = state.form;
+  if (!f) return '';
+  const parts = f.parts || [];
+  if (!parts.length) return '';
+  const lines = [`${fmtDateDot(f.date)} 今日选件（${modelAreaId()}）`];
+  const mains = parts.filter(e => {
+    const p = mv.partsById.get(String(e.id));
+    return !e.mainId || String(e.mainId) === String(e.id) || (p && p.selectable);
+  });
+  for (const e of parts) {
+    const bt = Number(e.qty) || 1;
+    const nm = e.mark || e.spec || '构件';
+    if (e.mainId && String(e.mainId) === String(e.id)) {
+      lines.push(`${nm} ${e.spec || ''}${e.length ? ' 长' + fmtNum(e.length) : ''}`.trim());
+    } else if (String(e.kind) === 'bolt') {
+      lines.push(`  螺栓 ${e.spec || ''} ×${fmtNum(bt)} 套`);
+    } else {
+      lines.push(`  ${e.kind === 'angle' ? '角钢' : '连接板'} ${e.mark ? e.mark + ' ' : ''}${e.spec || ''} ×${fmtNum(bt)}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function buildWeekSummaryText() {
+  const w = weeklyStats();
+  const added = dailyAddedStats();
+  const recs = [...db.records].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const lines = [];
+  lines.push('工作量本周汇总');
+  lines.push(`周期：${fmtDateDot(w.start)} – ${fmtDateDot(w.end)}`);
+  lines.push(`新增完成编号：${w.newCodes} 个`);
+  lines.push(`新增工程量：${fmtNum(w.newQty)} 件，折合 ${fmtTon(w.newWeight / 1000)} t`);
+  lines.push(`出勤人工：${fmtNum(w.peopleDays)} 人日；加班：${fmtNum(w.otHours)} 人·时`);
+  lines.push('');
+  lines.push('每日明细：');
+  for (const a of added) {
+    if (a.date < w.start || a.date > w.end) continue;
+    const rec = a.record || {};
+    const team = rec.team ? `${rec.team}队` : '';
+    lines.push(`${fmtDateDot(a.date)} ${team}：新增 ${a.qty} 件 / ${fmtTon(a.weight / 1000)} t`);
+  }
+  lines.push('');
+  lines.push(`生成时间：${new Date().toLocaleString()}`);
+  return lines.join('\n');
+}
+
+function bindV18Events() {
+  const badge = $('#areaBadge');
+  if (badge) badge.addEventListener('click', openAreaSheet);
+  const modelTitle = $('#modelTitle');
+  if (modelTitle) modelTitle.addEventListener('click', openAreaSheet);
+  const sheetClose = $('#areaSheetClose');
+  if (sheetClose) sheetClose.addEventListener('click', closeAreaSheet);
+  const sheet = $('#areaSheet');
+  if (sheet) sheet.addEventListener('click', e => {
+    if (e.target === sheet) closeAreaSheet();
+    const opt = e.target.closest('[data-area-switch]');
+    if (opt) switchModelArea(opt.dataset.areaSwitch || '');
+  });
+
+  const searchInput = $('#modelSearchInput');
+  if (searchInput) searchInput.addEventListener('input', renderModelSearchResults);
+  const searchRes = $('#modelSearchResults');
+  if (searchRes) searchRes.addEventListener('click', e => {
+    const btn = e.target.closest('[data-search-part]');
+    if (btn) pickSearchResult(btn.dataset.searchPart || '');
+  });
+
+  const legend = $('#modelLegend');
+  if (legend) legend.addEventListener('click', e => {
+    const sp = e.target.closest('[data-legend]');
+    if (sp) openLegendPanel(sp.dataset.legend || '');
+  });
+  const legendClose = $('#legendCloseBtn');
+  if (legendClose) legendClose.addEventListener('click', closeLegendPanel);
+  const legendList = $('#legendList');
+  if (legendList) legendList.addEventListener('click', e => {
+    const btn = e.target.closest('[data-legend-part]');
+    if (!btn) return;
+    const id = btn.dataset.legendPart || '';
+    closeLegendPanel();
+    selectModelPart(id);
+    focusModelPart(id);
+  });
+
+  $$('[data-fold]').forEach(btn => btn.addEventListener('click', () => {
+    const body = $('#' + btn.dataset.fold);
+    if (!body) return;
+    body.hidden = !body.hidden;
+    const open = !body.hidden;
+    btn.textContent = open ? '收起' : '展开';
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }));
+
+  const dark = $('#darkModeToggle');
+  if (dark) dark.addEventListener('change', () => {
+    db.settings.theme = dark.checked ? 'dark' : 'light';
+    saveDb();
+    applyDisplayPrefs();
+  });
+  const large = $('#largeFontToggle');
+  if (large) large.addEventListener('change', () => {
+    db.settings.largeFont = large.checked;
+    saveDb();
+    applyDisplayPrefs();
+  });
+
+  const progFilter = $('#progressAreaFilter');
+  if (progFilter) progFilter.addEventListener('change', () => {
+    state.progressArea = progFilter.value || 'all';
+    renderProgress();
+  });
+
+  const copyToday = $('#copyTodayPartsBtn');
+  if (copyToday) copyToday.addEventListener('click', async () => {
+    const text = buildTodayPartsText();
+    if (!text) { toast('今天还没有选件'); return; }
+    const ok = await copyText(text);
+    toast(ok ? '今日选件清单已复制' : '复制失败，请长按日报手动复制');
+  });
+  const weekBtn = $('#exportWeekBtn');
+  if (weekBtn) weekBtn.addEventListener('click', async () => {
+    if (!db.records.length) { toast('还没有日报记录'); return; }
+    const text = buildWeekSummaryText();
+    const ok = await copyText(text);
+    toast(ok ? '本周汇总已复制，可粘贴到微信' : '复制失败');
+  });
+
+  const preload = $('#modelPreloadAllBtn');
+  if (preload) preload.addEventListener('click', preloadAllModels);
+
+  window.addEventListener('beforeunload', e => {
+    if (state.dirty) { e.preventDefault(); e.returnValue = ''; }
+  });
+}
+
+async function preloadAllModels() {
+  const status = $('#modelSettingsStatus');
+  const btn = $('#modelPreloadAllBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const idx = await fetchModelIndex(true);
+    const areas = idx.areas || [];
+    if (!areas.length) { if (status) status.textContent = '在线模型列表为空，无法预下载'; return; }
+    let done = 0;
+    for (const a of areas) {
+      const id = String(a.id);
+      const mfRes = await fetchModelManifest(id);
+      const manifest = mfRes.manifest;
+      if (!manifest) continue;
+      try {
+        await downloadModelFiles(id, String(manifest.version || a.version || ''), manifest, (msg) => {
+          if (status) status.textContent = `预下载 ${id}（${done + 1}/${areas.length}）：${msg || ''}`;
+        });
+        done += 1;
+      } catch (e) {}
+    }
+    if (status) status.textContent = `已预下载 ${done}/${areas.length} 个工段`;
+    renderModelSettingsPanel();
+    toast(`已预下载 ${done} 个工段模型`);
+  } catch (e) {
+    if (status) status.textContent = '预下载失败：' + (e && e.message ? e.message : e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 /* ================= 启动 ================= */
 
 function init() {
   bindEvents();
   bindModelEvents();
+  bindV18Events();
   initKeyboardGuard();
+  applyDisplayPrefs();
   syncSettingsUI();
   updateNetBadge();
   loadToday(isoDate());
