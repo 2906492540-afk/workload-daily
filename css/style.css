@@ -758,3 +758,22 @@ body.model-open { overflow: hidden; }
 input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; border: 0; background: transparent; border-radius: 4px; -webkit-appearance: checkbox; appearance: auto; accent-color: var(--brand); box-sizing: border-box; flex: none; }
 .model-views .btn.primary { background: var(--brand); color: #fff; border-color: var(--brand); }
 .model-views .btn.primary:active { background: var(--brand-2); }
+
+/* ===== v1.6: 指导卡配套件 + 模型更新横幅 ===== */
+.model-card-head { display: flex; align-items: flex-start; gap: 8px; justify-content: space-between; }
+.model-card-head .model-card-title { flex: 1; min-width: 0; }
+#modelCardLocate { flex: none; }
+.model-card-parts { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 7px; max-height: 132px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.model-card-parts[hidden] { display: none; }
+.mcp-title { font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+.mcp-empty { font-size: 13px; color: var(--muted); }
+.mcp-row { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; margin-top: 4px; border: 1px solid var(--line); border-radius: 9px; background: #f8faf9; color: var(--ink); font-size: 13px; text-align: left; }
+.mcp-row.active { border-color: var(--brand); background: var(--brand-soft); }
+.mcp-name { flex: 1; min-width: 0; }
+.mcp-st { flex: none; font-size: 11px; padding: 2px 6px; border-radius: 999px; background: #eef2f0; color: var(--muted); }
+.mcp-st.todo { background: #fff3cd; color: #7a4b00; }
+.mcp-st.today { background: #fff3cd; color: #7a4b00; }
+.mcp-st.done { background: #e2f4e8; color: #1f7a44; }
+.model-update-banner { position: absolute; left: 50%; top: 52px; transform: translateX(-50%); z-index: 8; max-width: calc(100% - 24px); padding: 8px 14px; border: 0; border-radius: 999px; background: #fff3cd; color: #7a4b00; font-size: 13px; font-weight: 600; box-shadow: 0 4px 14px rgba(0,0,0,.16); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.model-update-banner[hidden] { display: none; }
+.model-update-banner:disabled { opacity: .75; }

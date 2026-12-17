@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.5.1';
+const APP_VERSION = 'v1.6.0';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -3387,6 +3387,34 @@ function hideModelPrompt() {
   modelPromptAction = null;
 }
 
+function checkModelUpdateAvailable(areaId) {
+  const cur = String(areaId || modelAreaId());
+  const idx = readLsJson(MODEL_INDEX_CACHE_KEY, { areas: [] });
+  const info = ((idx && idx.areas) || []).find(a => String(a.id) === cur);
+  const mf = readLsJson(modelManifestCacheKey(cur), null);
+  if (info && info.version && mf && mf.version && String(info.version) !== String(mf.version)) {
+    return { areaId: cur, version: String(info.version), cachedVersion: String(mf.version), name: info.name || cur };
+  }
+  return null;
+}
+
+function updateModelUpdateBanner() {
+  const btn = $('#modelUpdateBanner');
+  if (!btn) return;
+  if (navigator.onLine === false) { btn.hidden = true; return; }
+  if (mv.open) {
+    const up = checkModelUpdateAvailable(mv.areaId || modelAreaId());
+    if (up) {
+      btn.hidden = false;
+      btn.disabled = false;
+      btn.dataset.area = up.areaId;
+      btn.textContent = `发现新模型 ${up.version}（本地 ${up.cachedVersion}），点此更新`;
+      return;
+    }
+  }
+  btn.hidden = true;
+}
+
 async function fetchModelIndex(forceOnline) {
   let onlineAreas = null;
   if (navigator.onLine !== false || forceOnline) {
@@ -3404,6 +3432,7 @@ async function fetchModelIndex(forceOnline) {
   const cached = readLsJson(MODEL_INDEX_CACHE_KEY, { areas: [] });
   const areas = onlineAreas || (cached && Array.isArray(cached.areas) ? cached.areas : []);
   modelIndexAreas = areas;
+  updateModelUpdateBanner();
   return { online: !!onlineAreas, areas };
 }
 
@@ -3551,6 +3580,7 @@ function initModelScene() {
 
 function resetModelViewer() {
   stopModelFlash();
+  clearModelDirectionArrow();
   if (mv.renderer) { try { mv.renderer.dispose(); } catch (e) {} }
   if (mv.scene) {
     try {
@@ -3577,6 +3607,7 @@ function resetModelViewer() {
   mv.center = null; mv.target = null; mv.bounds = null; mv.radius = 0; mv.baseRadius = 0;
   mv.areaId = ''; mv.version = ''; mv.manifest = null;
   mv.miss = null; mv.toastSnapshot = null;
+  mv.cardConnFocus = ''; mv.lastCardId = ''; mv.dirArrow = null;
   clearFlashMarkers();
   mv.markerTex = null;
 }
@@ -3706,7 +3737,7 @@ function buildFlashMarkers(ids) {
   const g = new TH.BufferGeometry();
   g.setAttribute('position', new TH.BufferAttribute(new Float32Array(pts), 3));
   const m = new TH.PointsMaterial({
-    map: getFlashMarkerTexture(), color: 0xff4a00, size: 1600, sizeAttenuation: true,
+    map: getFlashMarkerTexture(), color: 0xff4a00, size: 1100, sizeAttenuation: true,
     transparent: true, depthTest: false, depthWrite: false, alphaTest: 0.2
   });
   const points = new TH.Points(g, m);
@@ -3757,8 +3788,115 @@ function focusModelPart(partId) {
   const dx = b[3] - b[0], dy = b[4] - b[1], dz = b[5] - b[2];
   const diag = Math.sqrt(dx * dx + dy * dy + dz * dz) || 500;
   mv.radius = Math.max(diag * 2.6, 500);
+  mv.cardConnFocus = '';
   startModelFlash(String(partId));
   renderModel();
+  updateModelCard();
+}
+
+function clearModelDirectionArrow() {
+  if (!mv.dirArrow) return;
+  try {
+    mv.dirArrow.traverse(o => {
+      if (o.geometry && o.geometry.dispose) o.geometry.dispose();
+      if (o.material && o.material.dispose) o.material.dispose();
+    });
+    if (mv.dirArrow.parent) mv.dirArrow.parent.remove(mv.dirArrow);
+  } catch (e) {}
+  mv.dirArrow = null;
+}
+
+function updateModelDirectionArrow(part) {
+  clearModelDirectionArrow();
+  const TH = window.THREE;
+  if (!TH || !mv.scene || !mv.center || !part || !part.selectable) return;
+  if (!Array.isArray(part.bbox) || part.bbox.length !== 6 || !Array.isArray(part.dir)) return;
+  const d = part.dir.map(Number);
+  if (d.length < 3 || !d.every(Number.isFinite)) return;
+  const v = new TH.Vector3(d[0], d[1], d[2]);
+  if (v.lengthSq() < 1e-9) return;
+  v.normalize();
+  const b = part.bbox;
+  const cx = (b[0] + b[3]) / 2, cy = (b[1] + b[4]) / 2, cz = (b[2] + b[5]) / 2;
+  const dx = b[3] - b[0], dy = b[4] - b[1], dz = b[5] - b[2];
+  const span = Math.max(Math.sqrt(dx * dx + dy * dy + dz * dz), Number(part.length) || 0) || 1000;
+  const helpLen = span * 0.84;
+  if (helpLen <= 1) return;
+  const start = new TH.Vector3(cx, cy, cz).addScaledVector(v, -span * 0.42);
+  const arrow = new TH.ArrowHelper(v, start, helpLen, 0x6a1b9a, helpLen * 0.16, helpLen * 0.08);
+  try {
+    arrow.traverse(o => {
+      if (o.material) { o.material.depthTest = false; o.material.transparent = true; o.material.opacity = 0.95; }
+      o.renderOrder = 900;
+    });
+  } catch (e) {}
+  mv.scene.add(arrow);
+  mv.dirArrow = arrow;
+}
+
+function modelCardConnectorGroups(part) {
+  if (!part || !part.selectable) return [];
+  const list = linksForMain(mv, part.id, part.mark);
+  const map = new Map();
+  for (const c of list) {
+    const cp = connectorPartObject(mv, c, part);
+    const key = [cp.kind, cp.spec, cp.mark].join('|');
+    let g = map.get(key);
+    if (!g) { g = { key, kind: cp.kind, spec: cp.spec, mark: cp.mark, ids: [], qty: 0 }; map.set(key, g); }
+    if (cp.id && !g.ids.includes(cp.id)) { g.ids.push(cp.id); g.qty += cp.qty; }
+  }
+  return Array.from(map.values());
+}
+
+function renderModelCardParts(part) {
+  const box = $('#modelCardParts');
+  if (!box) return;
+  if (!part || !part.selectable) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  const groups = modelCardConnectorGroups(part);
+  if (!groups.length) {
+    box.innerHTML = '<div class="mcp-title">配套连接件</div><div class="mcp-empty">无（该主件没有单独连接件）</div>';
+    return;
+  }
+  let html = '<div class="mcp-title">配套连接件（点一行定位并在 3D 中闪烁）</div>';
+  for (const g of groups) {
+    let green = 0, today = 0;
+    for (const id of g.ids) { if (mv.green.has(id)) green += 1; else if (mv.todayIds.has(id)) today += 1; }
+    const rest = g.ids.length - green - today;
+    const status = rest > 0 ? (green + today > 0 ? `已装${green}·今日${today}·待装${rest}` : '未装') : (today > 0 ? '今日已选' : '已装');
+    const cls = rest > 0 ? 'todo' : (today > 0 ? 'today' : 'done');
+    const active = mv.cardConnFocus === g.key ? ' active' : '';
+    const label = leakItemLabel({ kind: g.kind, spec: g.spec, qty: g.qty });
+    html += `<button type="button" class="mcp-row${active}" data-conn-locate="${esc(g.ids.join(','))}" data-conn-key="${esc(g.key)}">` +
+      `<span class="mcp-name">${esc(label)}</span>` +
+      `<span class="mcp-st ${cls}">${esc(status)}</span></button>`;
+  }
+  box.innerHTML = html;
+}
+
+function locateModelConnectorGroup(ids, key) {
+  if (!Array.isArray(ids) || !ids.length || !window.THREE || !mv.center) return;
+  const TH = window.THREE;
+  const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  let n = 0;
+  for (const id of ids) {
+    const p = mv.partsById.get(String(id));
+    if (!p || !Array.isArray(p.bbox) || p.bbox.length !== 6) continue;
+    for (let i = 0; i < 3; i++) {
+      b[i] = Math.min(b[i], p.bbox[i]);
+      b[i + 3] = Math.max(b[i + 3], p.bbox[i + 3]);
+    }
+    n += 1;
+  }
+  if (!n) return;
+  mv.cardConnFocus = key || '';
+  mv.target = new TH.Vector3((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2);
+  const dx = b[3] - b[0], dy = b[4] - b[1], dz = b[5] - b[2];
+  const diag = Math.sqrt(dx * dx + dy * dy + dz * dz) || 500;
+  mv.radius = Math.max(diag * 5, 1500, (mv.baseRadius || 0) * 0.3);
+  startModelFlash(ids, true);
+  renderModel();
+  updateModelCard();
 }
 
 function pickModelHit(clientX, clientY) {
@@ -3946,12 +4084,13 @@ function updateModelCard() {
   const card = $('#modelCard');
   if (!card) return;
   const part = mv.selectedId ? mv.partsById.get(String(mv.selectedId)) : null;
-  if (!part) { card.hidden = true; return; }
-  if (mv.leak && mv.leak.open && !mv.leak.collapsed) { card.hidden = true; return; }
+  if (!part) { card.hidden = true; clearModelDirectionArrow(); mv.lastCardId = ''; return; }
+  if (mv.leak && mv.leak.open && !mv.leak.collapsed) { card.hidden = true; clearModelDirectionArrow(); return; }
   card.hidden = false;
   const btn = $('#modelCardBtn'), undo = $('#modelCardUndo');
   const title = $('#modelCardTitle'), meta = $('#modelCardMeta'), orient = $('#modelCardOrient');
   const id = String(part.id);
+  if (mv.lastCardId !== id) { mv.lastCardId = id; mv.cardConnFocus = ''; }
   const greenDate = mv.green.get(id);
   const isToday = mv.todayIds.has(id);
   const length = Number(part.length) || 0;
@@ -3969,6 +4108,10 @@ function updateModelCard() {
   else metaBits.push('未装');
   if (meta) meta.textContent = metaBits.join(' · ');
   if (orient) orient.textContent = part.orientText || '';
+  updateModelDirectionArrow(part);
+  renderModelCardParts(part);
+  const locateBtn = $('#modelCardLocate');
+  if (locateBtn) locateBtn.hidden = !part.selectable;
   if (btn && undo) {
     btn.hidden = false; undo.hidden = true; btn.disabled = false; btn.textContent = '加入今日';
     if (greenDate) {
@@ -4024,7 +4167,13 @@ async function loadModelForView() {
     const manifest = mfRes.manifest;
     if (!manifest || !Array.isArray(manifest.files)) {
       if (loading) loading.hidden = true;
-      showModelPrompt('还没有下载该工段模型', `无法获取 PR-12-M2 的模型信息。请联网后点「重试」。`, '重试', async () => { await loadModelForView(); });
+      const offline = navigator.onLine === false;
+      showModelPrompt(
+        offline ? '需要联网下载当前工段模型' : '还没有下载该工段模型',
+        offline ? '当前没有网络，也没有已缓存的模型。请联网后点「重试」（约 3–5 MB）；其它功能照常可用。' : `无法获取 ${areaId} 的模型信息。请联网后点「重试」。`,
+        '重试',
+        async () => { await loadModelForView(); }
+      );
       return;
     }
     const version = String(manifest.version || info.version || '0');
@@ -4032,10 +4181,13 @@ async function loadModelForView() {
     if (!cached) {
       const total = (manifest.files || []).reduce((a, f) => a + (Number(f.size) || 0), 0);
       if (loading) loading.hidden = true;
+      const offline = navigator.onLine === false;
       showModelPrompt(
-        '下载当前工段模型',
-        `工段：${info.name || areaId}（${areaId}），约 ${(total / 1048576).toFixed(1)} MB。首次使用需联网下载，下载后可离线使用。`,
-        '下载模型',
+        offline ? '需要联网下载当前工段模型' : '下载当前工段模型',
+        offline
+          ? `工段：${info.name || areaId}（${areaId}），约 ${(total / 1048576).toFixed(1)} MB。当前没有网络，请联网后点「重试下载」；其它功能照常可用。`
+          : `工段：${info.name || areaId}（${areaId}），约 ${(total / 1048576).toFixed(1)} MB。首次使用需联网下载，下载后可离线使用。`,
+        offline ? '重试下载' : '下载模型',
         async () => {
           const btn = $('#modelDownloadBtn');
           const prog = $('#modelProgress');
@@ -4045,6 +4197,7 @@ async function loadModelForView() {
             await downloadModelFiles(areaId, version, manifest, msg => { if (prog) prog.textContent = msg; });
             hideModelPrompt();
             await loadModelFromCacheAndRender(areaId, version, manifest);
+            updateModelUpdateBanner();
           } catch (err) {
             if (prog) prog.textContent = '下载失败：' + (err && err.message ? err.message : err) + '，请检查网络后重试。';
             if (btn) { btn.disabled = false; btn.textContent = '重试下载'; }
@@ -4117,6 +4270,7 @@ async function loadModelFromCacheAndRender(areaId, version, manifest) {
   syncModelSelectionState();
   resizeModelCanvas();
   renderModel();
+  updateModelUpdateBanner();
 }
 
 async function openModelView() {
@@ -4127,6 +4281,7 @@ async function openModelView() {
   hideModelToast();
   const card = $('#modelCard');
   if (card) card.hidden = true;
+  clearModelDirectionArrow();
   hideModelDialog();
   if (!mv.loaded) {
     await loadModelForView();
@@ -4509,11 +4664,15 @@ function renderModelSettingsPanel() {
   }
   if (status) {
     const mf = readLsJson(modelManifestCacheKey(cur), null);
+    const idx = readLsJson(MODEL_INDEX_CACHE_KEY, { areas: [] });
+    const info = ((idx && idx.areas) || []).find(a => String(a.id) === cur);
     if (mf && mf.files) {
       const total = mf.files.reduce((a, f) => a + (Number(f.size) || 0), 0);
-      status.textContent = `本地已有模型版本记录：${mf.version || '—'} · 约 ${(total / 1048576).toFixed(1)} MB（实际缓存以浏览器为准）`;
+      let msg = `本地已下载模型：${mf.version || '—'} · 约 ${(total / 1048576).toFixed(1)} MB（实际缓存以浏览器为准）`;
+      if (info && info.version && String(info.version) !== String(mf.version)) msg += `；线上有新版本 ${info.version}`;
+      status.textContent = msg;
     } else {
-      status.textContent = '还没有下载过该工段模型；首次打开 3D 选件时会联网下载。';
+      status.textContent = '还没有下载过该工段模型；首次打开 3D 选件时会联网下载（约 3–5 MB）。';
     }
   }
 }
@@ -4528,7 +4687,7 @@ async function refreshModelSettings(showToast) {
   let msg;
   if (!idx.online && !(idx.areas || []).length) msg = '当前离线，无法检查模型更新。';
   else if (!infoArea) msg = '在线列表里没有当前工段，请到设置里重新选择工段。';
-  else if (mf && String(infoArea.version) !== String(mf.version)) msg = `发现新版本 ${infoArea.version}（本地 ${mf.version}），打开 3D 选件时会提示下载。`;
+  else if (mf && String(infoArea.version) !== String(mf.version)) msg = `发现新版本 ${infoArea.version}（本地 ${mf.version}），打开 3D 选件时顶部会提示「点此更新」。`;
   else if (mf) msg = `已是最新版本：${infoArea.version}`;
   else msg = `线上可用模型版本：${infoArea.version}，首次打开 3D 选件时下载。`;
   if (status) status.textContent = msg;
@@ -4556,6 +4715,7 @@ async function clearModelCaches() {
 
 function preloadModelIndex() {
   fetchModelIndex(false).then(() => {
+    updateModelUpdateBanner();
     if (state.view === 'settings') renderModelSettingsPanel();
   }).catch(() => {});
 }
@@ -4604,6 +4764,39 @@ function bindModelEvents() {
   const cardUndo = $('#modelCardUndo');
   if (cardUndo) cardUndo.addEventListener('click', () => {
     if (mv.selectedId) undoInstalledPart(mv.selectedId);
+  });
+  const cardLocate = $('#modelCardLocate');
+  if (cardLocate) cardLocate.addEventListener('click', () => { if (mv.selectedId) focusModelPart(mv.selectedId); });
+  const cardPartsBox = $('#modelCardParts');
+  if (cardPartsBox) cardPartsBox.addEventListener('click', e => {
+    const row = e.target.closest('[data-conn-locate]');
+    if (!row) return;
+    const ids = String(row.dataset.connLocate || '').split(',').map(x => x.trim()).filter(Boolean);
+    locateModelConnectorGroup(ids, row.dataset.connKey || '');
+  });
+  const updateBanner = $('#modelUpdateBanner');
+  if (updateBanner) updateBanner.addEventListener('click', async () => {
+    if (updateBanner.disabled) return;
+    const areaId = updateBanner.dataset.area || modelAreaId();
+    updateBanner.disabled = true;
+    try {
+      updateBanner.textContent = '正在获取新模型信息…';
+      await fetchModelIndex(true);
+      const mfRes = await fetchModelManifest(areaId);
+      const manifest = mfRes && mfRes.manifest;
+      if (!manifest || !Array.isArray(manifest.files)) throw new Error('无法获取模型信息');
+      const version = String(manifest.version || '');
+      await downloadModelFiles(areaId, version, manifest, msg => { updateBanner.textContent = msg; });
+      resetModelViewer();
+      hideModelPrompt(); hideModelToast(); hideModelDialog();
+      await loadModelFromCacheAndRender(areaId, version, manifest);
+      toast('模型已更新到 ' + version);
+    } catch (e) {
+      toast('模型更新失败：' + (e && e.message ? e.message : e));
+    } finally {
+      updateBanner.disabled = false;
+      updateModelUpdateBanner();
+    }
   });
 
   const toastUndo = $('#modelUndoBtn');
