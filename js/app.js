@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.5.0';
+const APP_VERSION = 'v1.5.1';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -3340,6 +3340,7 @@ const mv = {
   parts: [],
   partsById: new Map(),
   links: { mains: {}, marks: {} },
+  connectorMains: new Map(),
   scene: null,
   camera: null,
   renderer: null,
@@ -3358,8 +3359,10 @@ const mv = {
   theta: Math.PI / 4,
   phi: Math.PI / 6,
   flashId: '',
+  flashIds: null,
   flashOn: false,
   flashTimer: null,
+  leak: null,
   miss: null,
   toastSnapshot: null
 };
@@ -3569,11 +3572,13 @@ function resetModelViewer() {
   mv.eventsBound = false;
   mv.scene = null; mv.camera = null; mv.renderer = null; mv.mesh = null; mv.colors = null;
   mv.facePart = null; mv.raycaster = null;
-  mv.parts = []; mv.partsById = new Map(); mv.links = { mains: {}, marks: {} };
+  mv.parts = []; mv.partsById = new Map(); mv.links = { mains: {}, marks: {} }; mv.connectorMains = new Map();
   mv.green = new Map(); mv.todayIds = new Set(); mv.selectedId = null;
   mv.center = null; mv.target = null; mv.bounds = null; mv.radius = 0; mv.baseRadius = 0;
   mv.areaId = ''; mv.version = ''; mv.manifest = null;
   mv.miss = null; mv.toastSnapshot = null;
+  clearFlashMarkers();
+  mv.markerTex = null;
 }
 
 function computeModelBounds() {
@@ -3643,12 +3648,13 @@ function setModelView(name) {
 function applyModelColors() {
   if (!mv.mesh || !mv.colors) return;
   const c = mv.colors;
-  const BLUE = [0.49, 0.6, 0.71], YELLOW = [0.94, 0.71, 0.16], GREEN = [0.25, 0.71, 0.42], WHITE = [1, 1, 1];
+  const BLUE = [0.49, 0.6, 0.71], YELLOW = [0.94, 0.71, 0.16], GREEN = [0.25, 0.71, 0.42], FLASH = [1, 0.22, 0.05];
+  const flashSet = (mv.flashIds && mv.flashIds.size) ? mv.flashIds : (mv.flashId ? new Set([mv.flashId]) : null);
   for (let i = 0; i < mv.parts.length; i++) {
     const p = mv.parts[i];
     const id = String(p.id);
-    let col = mv.green.has(id) ? GREEN : (mv.todayIds.has(id) ? YELLOW : BLUE);
-    if (mv.flashId && mv.flashId === id && mv.flashOn) col = WHITE;
+    let col = mv.green.has(id) ? GREEN : ((mv.todayIds.has(id) || mv.selectedId === id) ? YELLOW : BLUE);
+    if (flashSet && flashSet.has(id) && mv.flashOn) col = FLASH;
     const v0 = Math.max(0, Number(p.vstart) || 0);
     const vn = Math.max(0, Number(p.vcount) || 0);
     for (let k = v0; k < v0 + vn && k * 3 + 2 < c.length; k++) {
@@ -3662,28 +3668,84 @@ function applyModelColors() {
   }
 }
 
+function clearFlashMarkers() {
+  if (mv.markerPoints && mv.scene) {
+    mv.scene.remove(mv.markerPoints);
+    try { if (mv.markerPoints.geometry) mv.markerPoints.geometry.dispose(); } catch (e) {}
+    try { if (mv.markerPoints.material) mv.markerPoints.material.dispose(); } catch (e) {}
+  }
+  mv.markerPoints = null;
+}
+
+function getFlashMarkerTexture() {
+  if (mv.markerTex) return mv.markerTex;
+  const TH = window.THREE;
+  const cv = document.createElement('canvas');
+  cv.width = 64; cv.height = 64;
+  const ctx = cv.getContext('2d');
+  ctx.beginPath(); ctx.arc(32, 32, 22, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255,70,0,0.95)'; ctx.fill();
+  ctx.lineWidth = 6; ctx.strokeStyle = '#ffffff'; ctx.stroke();
+  mv.markerTex = new TH.CanvasTexture(cv);
+  return mv.markerTex;
+}
+
+function buildFlashMarkers(ids) {
+  clearFlashMarkers();
+  const TH = window.THREE;
+  if (!mv.scene) return;
+  const pts = [];
+  for (const id of ids) {
+    const p = mv.partsById.get(String(id));
+    if (!p || !Array.isArray(p.bbox) || p.bbox.length !== 6) continue;
+    const b = p.bbox;
+    const cx = (b[0] + b[3]) / 2, cy = (b[1] + b[4]) / 2, cz = (b[2] + b[5]) / 2;
+    if (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(cz)) pts.push(cx, cy, cz);
+  }
+  if (!pts.length) return;
+  const g = new TH.BufferGeometry();
+  g.setAttribute('position', new TH.BufferAttribute(new Float32Array(pts), 3));
+  const m = new TH.PointsMaterial({
+    map: getFlashMarkerTexture(), color: 0xff4a00, size: 1600, sizeAttenuation: true,
+    transparent: true, depthTest: false, depthWrite: false, alphaTest: 0.2
+  });
+  const points = new TH.Points(g, m);
+  points.renderOrder = 999;
+  points.visible = false;
+  mv.scene.add(points);
+  mv.markerPoints = points;
+}
+
 function stopModelFlash() {
   if (mv.flashTimer) { clearInterval(mv.flashTimer); mv.flashTimer = null; }
   mv.flashId = '';
+  mv.flashIds = null;
   mv.flashOn = false;
+  clearFlashMarkers();
+  if (mv.mesh) { applyModelColors(); renderModel(); }
 }
 
-function startModelFlash(partId) {
+function startModelFlash(partIds, persistent) {
   stopModelFlash();
-  mv.flashId = String(partId);
+  const arr = (Array.isArray(partIds) ? partIds : [partIds]).map(String).filter(Boolean);
+  if (!arr.length) return;
+  mv.flashIds = new Set(arr);
+  mv.flashId = arr[0];
   mv.flashOn = false;
+  buildFlashMarkers(arr);
   let n = 0;
   mv.flashTimer = setInterval(() => {
     n += 1;
     mv.flashOn = !mv.flashOn;
+    if (mv.markerPoints) mv.markerPoints.visible = mv.flashOn;
     applyModelColors();
     renderModel();
-    if (n >= 7) {
+    if (!persistent && n >= 9) {
       stopModelFlash();
       applyModelColors();
       renderModel();
     }
-  }, 220);
+  }, 240);
 }
 
 function focusModelPart(partId) {
@@ -3699,7 +3761,7 @@ function focusModelPart(partId) {
   renderModel();
 }
 
-function pickModelPart(clientX, clientY) {
+function pickModelHit(clientX, clientY) {
   if (!mv.mesh || !mv.raycaster || !mv.camera) return null;
   const TH = window.THREE;
   const canvas = mv.renderer.domElement;
@@ -3710,12 +3772,80 @@ function pickModelPart(clientX, clientY) {
   const hits = mv.raycaster.intersectObject(mv.mesh, false);
   if (!hits.length || hits[0].faceIndex == null || !mv.facePart) return null;
   const pi = mv.facePart[hits[0].faceIndex];
-  return pi != null && mv.parts[pi] ? mv.parts[pi] : null;
+  return pi != null && mv.parts[pi] ? { part: mv.parts[pi], point: hits[0].point } : null;
+}
+
+function pickModelPart(clientX, clientY) {
+  const hit = pickModelHit(clientX, clientY);
+  return hit ? hit.part : null;
+}
+
+function pointToBboxDist2(pt, b) {
+  if (!pt || !Array.isArray(b) || b.length !== 6) return 0;
+  let s = 0;
+  for (let i = 0; i < 3; i++) {
+    const v = pt && pt.getComponent ? pt.getComponent(i) : Number(pt && pt[i]) || 0;
+    let d = 0;
+    if (v < b[i]) d = b[i] - v;
+    else if (v > b[i + 3]) d = v - b[i + 3];
+    s += d * d;
+  }
+  return s;
+}
+
+function ownerMainsForConnector(partId) {
+  const id = String(partId);
+  if (mv.connectorMains instanceof Map) return mv.connectorMains.get(id) || [];
+  const out = [];
+  for (const [mid, m] of Object.entries((mv.links && mv.links.mains) || {})) {
+    for (const c of (m.connectors || [])) {
+      if (String(c.partId) === id) { out.push(String(mid)); break; }
+    }
+  }
+  return out;
+}
+
+let modelPickHintTimer = null;
+function showModelPickHint(text) {
+  const el = $('#modelPickHint');
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = false;
+  if (modelPickHintTimer) clearTimeout(modelPickHintTimer);
+  modelPickHintTimer = setTimeout(() => { el.hidden = true; }, 2600);
+}
+function hideModelPickHint() {
+  const el = $('#modelPickHint');
+  if (el) { el.hidden = true; el.textContent = ''; }
+  if (modelPickHintTimer) { clearTimeout(modelPickHintTimer); modelPickHintTimer = null; }
 }
 
 function selectModelPart(partId) {
   mv.selectedId = partId ? String(partId) : null;
   updateModelCard();
+  applyModelColors();
+  renderModel();
+}
+
+function selectPartByTap(clientX, clientY) {
+  const hit = pickModelHit(clientX, clientY);
+  if (!hit || !hit.part) { hideModelPickHint(); selectModelPart(null); return; }
+  let part = hit.part;
+  if (part.selectable) { hideModelPickHint(); selectModelPart(String(part.id)); return; }
+  const owners = ownerMainsForConnector(part.id)
+    .map(mid => mv.partsById.get(String(mid)))
+    .filter(Boolean);
+  const label = part.mark ? `${part.mark}（${partKindLabel(part.kind)}）` : partKindLabel(part.kind);
+  if (owners.length) {
+    owners.sort((a, b) => pointToBboxDist2(hit.point, a.bbox) - pointToBboxDist2(hit.point, b.bbox));
+    const owner = owners[0];
+    showModelPickHint(`已选中${label} 的所属主件 ${owner.mark || owner.spec}`);
+    selectModelPart(String(owner.id));
+    if (!(mv.leak && mv.leak.open)) startModelFlash(part.id, false);
+  } else {
+    showModelPickHint('该件是连接件/螺栓，请点选所属主件');
+    selectModelPart(String(part.id));
+  }
 }
 
 function panModel(dx, dy) {
@@ -3737,13 +3867,13 @@ function bindModelCanvasEventsOnce() {
   if (!canvas) return;
   mv.eventsBound = true;
   const pts = new Map();
-  let start = null, moved = false, lastPinch = null;
+  let start = null, moved = false, lastPinch = null, startType = '';
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const center = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
   canvas.addEventListener('pointerdown', e => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pts.size === 1) { start = { x: e.clientX, y: e.clientY }; moved = false; }
+    if (pts.size === 1) { start = { x: e.clientX, y: e.clientY }; moved = false; startType = e.pointerType || ''; }
     else { moved = true; lastPinch = null; }
     if (canvas.setPointerCapture) { try { canvas.setPointerCapture(e.pointerId); } catch (err) {} }
   });
@@ -3753,7 +3883,8 @@ function bindModelCanvasEventsOnce() {
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     p.x = e.clientX; p.y = e.clientY;
     if (pts.size === 1) {
-      if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6) moved = true;
+      const tapThreshold = startType === 'touch' ? 12 : 6;
+      if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > tapThreshold) moved = true;
       if (moved) {
         mv.theta -= dx * 0.008;
         mv.phi = Math.max(-1.5, Math.min(1.56, mv.phi + dy * 0.006));
@@ -3771,23 +3902,22 @@ function bindModelCanvasEventsOnce() {
       renderModel();
     }
   });
-  const endPointer = e => {
+  const endPointer = (e, allowPick) => {
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
     if (pts.size === 0) {
-      if (!moved && start) {
-        const part = pickModelPart(e.clientX, e.clientY);
-        selectModelPart(part ? String(part.id) : null);
+      if (allowPick && !moved && start) {
+        selectPartByTap(e.clientX, e.clientY);
       }
-      start = null; moved = false; lastPinch = null;
+      start = null; moved = false; lastPinch = null; startType = '';
     } else {
       const arr = [...pts.values()];
       if (arr.length === 1) { start = { x: arr[0].x, y: arr[0].y }; moved = true; }
       lastPinch = null;
     }
   };
-  canvas.addEventListener('pointerup', endPointer);
-  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('pointerup', e => endPointer(e, true));
+  canvas.addEventListener('pointercancel', e => endPointer(e, false));
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
     const k = Math.exp((e.deltaY || 0) * 0.0012);
@@ -3817,6 +3947,7 @@ function updateModelCard() {
   if (!card) return;
   const part = mv.selectedId ? mv.partsById.get(String(mv.selectedId)) : null;
   if (!part) { card.hidden = true; return; }
+  if (mv.leak && mv.leak.open && !mv.leak.collapsed) { card.hidden = true; return; }
   card.hidden = false;
   const btn = $('#modelCardBtn'), undo = $('#modelCardUndo');
   const title = $('#modelCardTitle'), meta = $('#modelCardMeta'), orient = $('#modelCardOrient');
@@ -3952,14 +4083,25 @@ async function loadModelFromCacheAndRender(areaId, version, manifest) {
   mv.parts = parts;
   mv.partsById = new Map(parts.map(p => [String(p.id), p]));
   mv.links = links;
+  const connectorMains = new Map();
+  for (const [mid, m] of Object.entries((links && links.mains) || {})) {
+    for (const c of (m.connectors || [])) {
+      const key = String(c.partId);
+      if (!connectorMains.has(key)) connectorMains.set(key, []);
+      connectorMains.get(key).push(String(mid));
+    }
+  }
+  mv.connectorMains = connectorMains;
   mv.mesh = mesh;
   mv.colors = colors;
   const faceCount = Math.floor(glb.indices.length / 3);
   const facePart = new Int32Array(faceCount).fill(-1);
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
-    const f0 = Math.floor((Number(p.istart) || 0) / 3);
-    const fn = Math.floor((Number(p.icount) || 0) / 3);
+    // parts.json 的 istart / icount 以三角形为单位（构建器传入的是三角形列表），
+    // raycaster 回调的 faceIndex 也是三角形序号 —— 直接使用，不能再除 3。
+    const f0 = Math.max(0, Math.floor(Number(p.istart) || 0));
+    const fn = Math.max(0, Math.floor(Number(p.icount) || 0));
     for (let f = f0; f < f0 + fn && f < faceCount; f++) facePart[f] = i;
   }
   mv.facePart = facePart;
@@ -4001,6 +4143,9 @@ function closeModelView() {
   if (sec) sec.hidden = true;
   mv.open = false;
   stopModelFlash();
+  mv.leak = null;
+  const leakPanel = $('#leakPanel');
+  if (leakPanel) leakPanel.hidden = true;
   hideModelDialog();
   hideModelToast();
   refreshTodayUI();
@@ -4011,20 +4156,14 @@ function addModelMainWithCheck(mainPart) {
   const todayIds = new Set((state.form.parts || []).map(p => String(p.id)));
   if (todayIds.has(String(mainPart.id))) return;
   const snapshot = takeSelectionSnapshot();
-  const ignored = new Set(state.form.ignored || []);
-  const missing = missingConnectorsFor(mainPart, todayIds, mv.green, ignored);
   addPartEntry({
     id: mainPart.id, mark: mainPart.mark, kind: mainPart.kind, spec: mainPart.spec,
     qty: 1, length: mainPart.length || 0, mainId: mainPart.id
   }, String(mainPart.id));
-  mv.toastSnapshot = { snapshot, mainPart, missing };
+  mv.toastSnapshot = { snapshot, mainPart };
   refreshTodayUI();
   syncModelSelectionState();
-  if (!missing.length) {
-    finishModelAddToast(mainPart, []);
-  } else {
-    openModelDialog(mainPart, missing);
-  }
+  finishModelAddToast(mainPart, []);
 }
 
 function finishModelAddToast(mainPart, connectorsAdded) {
@@ -4151,6 +4290,207 @@ function undoInstalledPart(partId) {
   return false;
 }
 
+/* ---------- 自动补漏（今天的选件填完后统一检查） ---------- */
+
+function computeModelLeakItems() {
+  const form = state.form;
+  if (!form) return [];
+  const todayIds = new Set((form.parts || []).map(p => String(p.id)));
+  const ignored = new Set((form.ignored || []).map(String));
+  const seenMain = new Set();
+  const groups = new Map();
+  for (const ent of (form.parts || [])) {
+    if (!ent || !ent.id) continue;
+    const m = mv.partsById.get(String(ent.id));
+    if (!m || !m.selectable) continue;
+    if (seenMain.has(String(m.id))) continue;
+    seenMain.add(String(m.id));
+    const ownerMark = m.mark || m.spec || '主件';
+    const missing = missingConnectorsFor(m, todayIds, mv.green, ignored);
+    for (const c of missing) {
+      const cid = String(c.id || c.partId || '');
+      if (!cid) continue;
+      const qty = Math.max(1, Math.round(Number(c.qty) || 1));
+      const key = [ownerMark, c.kind || '', c.spec || '', qty].join('|');
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key, kind: c.kind || 'plate', spec: c.spec || '', mark: c.mark || '', qty,
+          length: c.length || c.len || 0, owners: [ownerMark], ownerIds: [String(m.id)],
+          mainId: String(m.id), ids: [], groupCount: 0
+        });
+      }
+      const g = groups.get(key);
+      if (!g.ids.includes(cid)) { g.ids.push(cid); g.groupCount += 1; }
+      if (!g.ownerIds.includes(String(m.id))) g.ownerIds.push(String(m.id));
+    }
+  }
+  const kindOrder = { plate: 0, angle: 1, bolt: 2 };
+  return [...groups.values()].sort((a, b) => {
+    const ao = a.owners[0] || '', bo = b.owners[0] || '';
+    if (ao !== bo) return ao.localeCompare(bo, 'zh');
+    const ak = kindOrder[a.kind] ?? 9, bk = kindOrder[b.kind] ?? 9;
+    if (ak !== bk) return ak - bk;
+    return String(a.spec || '').localeCompare(String(b.spec || ''), 'zh');
+  });
+}
+
+function leakItemLabel(item) {
+  const base = item.kind === 'bolt'
+    ? `螺栓 ${item.spec || ''} ×${fmtNum(item.qty)} 套`
+    : `${item.kind === 'angle' ? '角钢' : '连接板'} ${item.mark ? item.mark + ' ' : ''}${item.spec || ''}`;
+  return item.groupCount > 1 ? base + ` ×${item.groupCount} 组` : base;
+}
+
+function leakRowIds(lk, key) {
+  const it = lk.items.find(x => x.key === key);
+  return it ? it.ids : [];
+}
+
+function openModelLeakPanel() {
+  if (!state.form || !mv.loaded) return;
+  const items = computeModelLeakItems();
+  if (!items.length) {
+    const mains = (state.form.parts || []).filter(e => {
+      const p = mv.partsById.get(String(e.id));
+      return p && p.selectable;
+    }).length;
+    toast(mains ? '今天的选件都补齐了，没有漏掉的小件' : '今天还没有加入主件，先点选主件加入今日');
+    return;
+  }
+  mv.leak = { open: true, collapsed: false, items, checked: new Set() };
+  renderLeakPanel();
+  stopModelFlash();
+  updateModelCard();
+}
+
+function closeModelLeakPanel() {
+  mv.leak = null;
+  const panel = $('#leakPanel');
+  if (panel) panel.hidden = true;
+  stopModelFlash();
+  updateModelCard();
+}
+
+function leakStats(items) {
+  const ids = new Set();
+  let total = 0;
+  for (const it of items) {
+    for (const id of it.ids) ids.add(id);
+    total += (Number(it.qty) || 1) * (it.ids.length || 1);
+  }
+  return { rows: items.length, ids: ids.size, total };
+}
+
+function renderLeakPanel() {
+  const panel = $('#leakPanel');
+  const list = $('#leakList');
+  if (!panel || !list) return;
+  if (!mv.leak || !mv.leak.open) { panel.hidden = true; return; }
+  const lk = mv.leak;
+  panel.hidden = false;
+  panel.classList.toggle('collapsed', !!lk.collapsed);
+  const toggle = $('#leakToggleBtn');
+  if (toggle) toggle.textContent = lk.collapsed ? '展开' : '收起';
+  const title = $('#leakTitle');
+  const stats = leakStats(lk.items);
+  if (title) title.textContent = '自动补漏：今天的主件还缺小件';
+  const count = $('#leakCount');
+  if (count) count.textContent = `共 ${stats.rows} 项 / ${fmtNum(stats.total)} 件`;
+  const all = $('#leakAll');
+  if (all) {
+    all.checked = lk.items.length > 0 && lk.checked.size === lk.items.length;
+    all.indeterminate = lk.checked.size > 0 && lk.checked.size < lk.items.length;
+  }
+  if (!lk.collapsed) {
+    list.innerHTML = lk.items.map(it => {
+      const checked = lk.checked.has(it.key);
+      const owners = it.owners.length > 1 ? `所属 ${it.owners.join('、')}` : `所属 ${it.owners[0] || '主件'}`;
+      return `<label class="leak-item${checked ? ' checked' : ''}" data-leak-item="${esc(it.key)}">
+        <input type="checkbox" data-leak-check="${esc(it.key)}" ${checked ? 'checked' : ''}>
+        <span class="li-text"><span class="li-label">${esc(leakItemLabel(it))}</span><span class="li-sub">${esc(owners)}</span></span>
+      </label>`;
+    }).join('');
+    const addBtn = $('#leakAddBtn');
+    if (addBtn) {
+      addBtn.disabled = lk.checked.size === 0;
+      addBtn.textContent = lk.checked.size ? `加入所选（${lk.checked.size} 项）` : '加入所选';
+    }
+  }
+}
+
+function refreshLeakFlash() {
+  const lk = mv.leak;
+  if (!lk || !lk.open) return;
+  const ids = [];
+  for (const key of lk.checked) for (const id of leakRowIds(lk, key)) ids.push(id);
+  if (!ids.length) { stopModelFlash(); applyModelColors(); renderModel(); return; }
+  startModelFlash(ids, true);
+}
+
+function toggleLeakItem(key, checked) {
+  const lk = mv.leak;
+  if (!lk || !lk.open) return;
+  const k = String(key);
+  if (checked === undefined) {
+    if (lk.checked.has(k)) lk.checked.delete(k); else lk.checked.add(k);
+  } else if (checked) lk.checked.add(k); else lk.checked.delete(k);
+  refreshLeakFlash();
+  renderLeakPanel();
+}
+
+function leakToggleAll(checked) {
+  const lk = mv.leak;
+  if (!lk || !lk.open) return;
+  lk.checked = new Set();
+  if (checked) for (const it of lk.items) lk.checked.add(it.key);
+  refreshLeakFlash();
+  renderLeakPanel();
+}
+
+function leakAddSelected() {
+  const lk = mv.leak;
+  if (!lk || !lk.open) return;
+  if (!lk.checked.size) { toast('请先勾选要补的小件'); return; }
+  const snapshot = takeSelectionSnapshot();
+  let plates = 0, bolts = 0, added = 0;
+  for (const it of lk.items) {
+    if (!lk.checked.has(it.key)) continue;
+    for (const cid of it.ids) {
+      const cp = mv.partsById.get(String(cid)) || {};
+      const ok = addPartEntry({
+        id: String(cid),
+        mark: cp.mark || it.mark || '',
+        kind: cp.kind || it.kind,
+        spec: cp.spec || it.spec || '',
+        qty: Number(cp.qty) || Number(it.qty) || 1,
+        length: cp.length || it.length || 0,
+        mainId: it.mainId
+      }, it.mainId);
+      if (!ok) continue;
+      added += 1;
+      if ((cp.kind || it.kind) === 'bolt') bolts += Number(cp.qty) || Number(it.qty) || 1; else plates += 1;
+    }
+  }
+  closeModelLeakPanel();
+  refreshTodayUI();
+  syncModelSelectionState();
+  const bits = [];
+  if (plates) bits.push(`连接件×${plates}`);
+  if (bolts) bits.push(`螺栓×${fmtNum(bolts)}套`);
+  const text = '已补入今日：' + (added ? bits.join('、') : '没有新小件');
+  state.lastOp = { type: 'modelAdd', snapshot, text };
+  showModelToast(text);
+  scheduleDraft();
+  toast(added ? '已补入今日' : '所选小件今天已经加入过了');
+}
+
+function leakToggleCollapse() {
+  if (!mv.leak || !mv.leak.open) return;
+  mv.leak.collapsed = !mv.leak.collapsed;
+  renderLeakPanel();
+  updateModelCard();
+}
+
 /* ---------- 设置页：工段模型管理 ---------- */
 
 function renderModelSettingsPanel() {
@@ -4232,6 +4572,29 @@ function bindModelEvents() {
   if (dlBtn) dlBtn.addEventListener('click', () => { if (modelPromptAction) modelPromptAction(); });
 
   $$('[data-mview]').forEach(btn => btn.addEventListener('click', () => setModelView(btn.dataset.mview)));
+
+  const leakBtn = $('#modelLeakBtn');
+  if (leakBtn) leakBtn.addEventListener('click', openModelLeakPanel);
+  const leakToggle = $('#leakToggleBtn');
+  if (leakToggle) leakToggle.addEventListener('click', leakToggleCollapse);
+  const leakClose = $('#leakCloseBtn');
+  if (leakClose) leakClose.addEventListener('click', closeModelLeakPanel);
+  const leakAll = $('#leakAll');
+  if (leakAll) leakAll.addEventListener('change', () => leakToggleAll(leakAll.checked));
+  const leakAdd = $('#leakAddBtn');
+  if (leakAdd) leakAdd.addEventListener('click', leakAddSelected);
+  const leakList = $('#leakList');
+  if (leakList) leakList.addEventListener('change', e => {
+    const cb = e.target.closest('[data-leak-check]');
+    if (!cb) return;
+    toggleLeakItem(cb.dataset.leakCheck, cb.checked);
+  });
+  if (leakList) leakList.addEventListener('click', e => {
+    const row = e.target.closest('[data-leak-item]');
+    if (!row || e.target.closest('input')) return;
+    const cb = row.querySelector('input[type="checkbox"]');
+    toggleLeakItem(row.dataset.leakItem, cb ? !cb.checked : undefined);
+  });
 
   const cardBtn = $('#modelCardBtn');
   if (cardBtn) cardBtn.addEventListener('click', () => {
