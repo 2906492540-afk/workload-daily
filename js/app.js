@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.9.1';
+const APP_VERSION = 'v1.10.1';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -1129,6 +1129,11 @@ function updateHeaderTitle() {
   const title = team ? `${team}队施工日报` : '施工日报';
   $('#appTitle').textContent = title;
   document.title = title;
+  const sub = $('#appbarSub');
+  if (sub && state.form) {
+    const isToday = state.form.date === isoDate();
+    sub.textContent = `现场施工日报 · ${fmtDateDot(state.form.date)}${isToday ? '（今天）' : '（已切换日期）'}`;
+  }
 }
 
 function refreshTodayUI() {
@@ -1767,6 +1772,15 @@ function generateFromForm() {
   delete db.drafts[rec.date];
   saveDb();
 
+  const savedDate = rec.date;
+  const backToToday = savedDate !== isoDate();
+  if (backToToday) {
+    clearTimeout(draftTimer);
+    loadToday(isoDate());
+    showView('today');
+    toast(`已保存 ${fmtDateDot(savedDate)} 日报，已回到今天`);
+    return;
+  }
   state.form = recordToForm(rec);
   state.editingId = rec.id;
   state.baseInstalled = computeInstalledMap(rec.id);
@@ -2626,6 +2640,12 @@ function bindEvents() {
     loadToday(val);
   });
 
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { lastHiddenAt = Date.now(); return; }
+    if (document.visibilityState === 'visible' && lastHiddenAt && (Date.now() - lastHiddenAt) > 800) resetToTodayOnOpen();
+  });
+  window.addEventListener('pageshow', e => { if (e.persisted) resetToTodayOnOpen(); });
+
   $('#teamInput').addEventListener('input', e => {
     if (!state.form) return;
     state.form.team = e.target.value;
@@ -3152,7 +3172,7 @@ function normalizePart(p) {
   if (!p || typeof p !== 'object') return null;
   const id = String(p.id || '').trim();
   if (!id) return null;
-  return {
+  const out = {
     id,
     mark: String(p.mark || '').trim(),
     kind: String(p.kind || 'part').trim(),
@@ -3163,6 +3183,11 @@ function normalizePart(p) {
     via: String(p.via || p.mainId || id).trim(),
     source: 'model'
   };
+  if (p.axis) out.axis = String(p.axis).trim();
+  if (p.elevation !== undefined && p.elevation !== null && p.elevation !== '') out.elevation = String(p.elevation).trim();
+  if (p.orientText) out.orientText = String(p.orientText).trim();
+  if (p.installed) out.installed = true;
+  return out;
 }
 
 function normalizeParts(list) {
@@ -3194,17 +3219,19 @@ function computeInstalledParts(excludeRecordId) {
   const explicit = new Map();
   const oldCounts = new Map();
   for (const rec of db.records || []) {
-    if (excludeRecordId && rec.id === excludeRecordId) continue;
+    const skipRec = !!(excludeRecordId && rec.id === excludeRecordId);
     const parts = Array.isArray(rec.parts) ? rec.parts : [];
     const coveredByMark = new Map();
     for (const p of parts) {
       if (!p || !p.id) continue;
+      if (skipRec && !p.installed) continue;
       explicit.set(String(p.id), rec.date);
       if (p.kind !== 'bolt' && p.mark) {
         const m = String(p.mark);
         coveredByMark.set(m, (coveredByMark.get(m) || 0) + 1);
       }
     }
+    if (skipRec) continue;
     const fromWorks = new Map();
     for (const w of rec.works || []) {
       for (const c of w.codes || []) fromWorks.set(c, (fromWorks.get(c) || 0) + 1);
@@ -3327,10 +3354,12 @@ function restoreSelectionSnapshot(snap) {
   state.form.works = (snap.works || []).map(w => ({ areaId: w.areaId, desc: w.desc || '', codes: [...(w.codes || [])] }));
 }
 
-function addPartEntry(part, viaId) {
+function addPartEntry(part, viaId, extra) {
   if (!state.form || !part) return false;
   const id = String(part.id);
   if ((state.form.parts || []).some(p => String(p.id) === id)) return false;
+  const mp = (mv && mv.partsById) ? mv.partsById.get(id) : null;
+  const src = (part && (part.axis || part.elevation !== undefined || part.orientText)) ? part : (mp || part);
   const entry = {
     id,
     mark: part.mark || '',
@@ -3342,6 +3371,10 @@ function addPartEntry(part, viaId) {
     via: viaId || id,
     source: 'model'
   };
+  if (src && src.axis) entry.axis = String(src.axis).trim();
+  if (src && src.elevation !== undefined && src.elevation !== null && src.elevation !== '') entry.elevation = String(src.elevation).trim();
+  if (src && src.orientText) entry.orientText = String(src.orientText).trim();
+  if (extra && typeof extra === 'object') Object.assign(entry, extra);
   if (!state.form.parts) state.form.parts = [];
   if (!state.form.ignored) state.form.ignored = [];
   state.form.parts.push(entry);
@@ -3396,6 +3429,38 @@ function todayPartsDetailHTML() {
   return html;
 }
 
+function openFormPartDetail(partId) {
+  const id = String(partId || '');
+  const parts = (state.form && state.form.parts) || [];
+  const fp = parts.find(p => String(p.id) === id);
+  if (!fp) return;
+  const sheet = $('#detailSheet'), body = $('#detailBody'), actions = $('#detailActions');
+  if (!body) return;
+  mv.detailPartId = '';
+  const rows = [];
+  rows.push(['编号', `<b>${esc(fp.mark || '—')}</b>`]);
+  rows.push(['规格', esc(fp.spec || '—')]);
+  rows.push(['长度', fp.len ? fmtNum(fp.len) + ' mm' : '—']);
+  rows.push(['类型', esc(partKindLabel(fp.kind))]);
+  if (fp.axis) rows.push(['轴线', esc(fp.axis)]);
+  if (fp.elevation) rows.push(['标高', esc(fp.elevation)]);
+  if (fp.orientText) rows.push(['安装位置', esc(fp.orientText)]);
+  rows.push(['状态', fp.installed ? '已标已装（今日）' : '今日已选']);
+  body.innerHTML = rows.map(r => `<div class="db-row"><span class="db-label">${r[0]}</span><span>${r[1]}</span></div>`).join('') +
+    '<div class="hint">打开 3D 模型可查看配套连接件和模型内定位。</div>';
+  if (actions) actions.innerHTML = fp.installed
+    ? `<button type="button" class="btn small danger ghost" data-form-undo-installed="${esc(id)}">撤销已装</button>`
+    : `<button type="button" class="btn small danger ghost" data-form-remove="${esc(id)}">移出今日</button>`;
+  if (sheet) sheet.hidden = false;
+}
+
+function openTodayPartDetail(partId) {
+  const id = String(partId || '');
+  if (!id) return;
+  if (mv.partsById.has(id)) openPartDetail(id);
+  else openFormPartDetail(id);
+}
+
 function renderTodayModelPanel() {
   const wrap = $('#todayModelList');
   const sum = $('#modelTodaySummary');
@@ -3412,7 +3477,21 @@ function renderTodayModelPanel() {
   if (countEl) countEl.textContent = `${mains.length} 件`;
   if (!parts.length) { wrap.innerHTML = '<div class="empty-tip">今天还没有模型选件</div>'; return; }
   if (!mains.length) { wrap.innerHTML = `<div class="tmi-compact">今日连接件/螺栓 ${parts.length} 件（无主件）</div>`; return; }
-  wrap.innerHTML = `<div class="tmi-compact">${mains.map(m => esc(m.mark || m.spec || partKindLabel(m.kind))).join('、')}</div>`;
+  wrap.innerHTML = mains.map(m => {
+    const ch = parts.filter(p => String(p.via || '') === String(m.id) && String(p.id) !== String(m.id));
+    const bits = [];
+    if (m.spec) bits.push(m.spec);
+    if (Number(m.len) > 0) bits.push('长 ' + fmtNum(m.len));
+    if (m.axis) bits.push(m.axis);
+    if (m.installed) bits.push('已标已装');
+    else bits.push(ch.length ? `配套 ${ch.length} 项` : '无配套');
+    const title = esc(m.mark || m.spec || partKindLabel(m.kind));
+    const sub = esc(bits.join(' · ') || partKindLabel(m.kind));
+    return `<div class="today-model-item tmi-clickable" data-today-detail="${esc(m.id)}">
+      <div class="tmi-head"><div class="tmi-title">${title}</div><span class="tmi-arrow">详情 ›</span></div>
+      <div class="tmi-sub">${sub}</div>
+    </div>`;
+  }).join('');
 }
 
 function removePartsFromForm(idSet) {
@@ -3536,6 +3615,11 @@ const mv = {
   mesh: null,
   colors: null,
   facePart: null,
+  fullIndex: null,
+  fullFacePart: null,
+  faceCount: 0,
+  filterMode: 'all',
+  recentIds: [],
   raycaster: null,
   green: new Map(),
   todayIds: new Set(),
@@ -3563,6 +3647,123 @@ const mv = {
 };
 let modelPromptAction = null;
 let modelIndexAreas = [];
+
+/* ---------- 3D 分类筛选 / 最近点选（v1.10） ---------- */
+
+const MODEL_RECENT_LS_PREFIX = 'workload-model-recent-v1:';
+function modelRecentStorageKey(areaId) { return MODEL_RECENT_LS_PREFIX + String(areaId || modelAreaId()); }
+function loadModelRecentIds(areaId) {
+  const arr = readLsJson(modelRecentStorageKey(areaId), []);
+  return Array.isArray(arr) ? arr.map(String).filter(Boolean) : [];
+}
+function saveModelRecentIds(areaId, ids) { writeLsJson(modelRecentStorageKey(areaId), ids.slice(0, 6)); }
+function pushModelRecent(partId) {
+  const id = String(partId || '');
+  if (!id || !mv.partsById.has(id)) return;
+  const list = loadModelRecentIds(mv.areaId).filter(x => x !== id);
+  list.unshift(id);
+  const trimmed = list.slice(0, 6);
+  saveModelRecentIds(mv.areaId, trimmed);
+  mv.recentIds = trimmed;
+  renderModelRecent();
+}
+function renderModelRecent() {
+  const row = $('#modelRecentRow');
+  const box = $('#modelRecentChips');
+  if (!row || !box) return;
+  const ids = (mv.recentIds || []).map(String).filter(id => mv.partsById.has(id) && mv.partsById.get(id).selectable);
+  if (!ids.length) { row.hidden = true; box.innerHTML = ''; return; }
+  row.hidden = false;
+  box.innerHTML = ids.map(id => {
+    const p = mv.partsById.get(id);
+    const label = p.mark || p.spec || partKindLabel(p.kind);
+    return `<button type="button" class="mr-chip" data-recent-id="${esc(id)}">${esc(label)}</button>`;
+  }).join('');
+}
+function modelPartState(id) {
+  const sid = String(id);
+  if (mv.green.has(sid)) return 'green';
+  if (mv.todayIds.has(sid)) return 'today';
+  return 'rest';
+}
+function modelFilterMatch(p) {
+  const mode = mv.filterMode || 'all';
+  if (mode === 'all') return true;
+  return modelPartState(p.id) === mode;
+}
+function updateModelFilterChips() {
+  const el = $('#modelFilterChips');
+  if (!el) return;
+  const counts = { rest: 0, today: 0, green: 0 };
+  for (const p of mv.parts) counts[modelPartState(p.id)] += 1;
+  const mode = mv.filterMode || 'all';
+  const btn = (m, label, n) => `<button type="button" class="mf-chip${mode === m ? ' active' : ''}" data-mfilter="${m}" aria-pressed="${mode === m ? 'true' : 'false'}">${label} <b>${fmtNum(n)}</b></button>`;
+  el.innerHTML = btn('all', '全部', mv.parts.length) + btn('rest', '未装', counts.rest) + btn('today', '今日已选', counts.today) + btn('green', '已装', counts.green);
+}
+function rebuildModelFilter() {
+  if (!mv.mesh || !mv.fullFacePart || !mv.fullIndex || !window.THREE) return;
+  const TH = window.THREE;
+  const geom = mv.mesh.geometry;
+  const mode = mv.filterMode || 'all';
+  if (mode === 'all') {
+    if (!geom.index || geom.index.array !== mv.fullIndex) geom.setIndex(new TH.BufferAttribute(mv.fullIndex, 1));
+    mv.facePart = mv.fullFacePart;
+    mv.mesh.visible = true;
+  } else {
+    let totalFaces = 0;
+    const groups = [];
+    for (let i = 0; i < mv.parts.length; i++) {
+      const p = mv.parts[i];
+      if (!modelFilterMatch(p)) continue;
+      const f0 = Math.max(0, Math.floor(Number(p.istart) || 0));
+      const fn = Math.max(0, Math.floor(Number(p.icount) || 0));
+      if (fn <= 0) continue;
+      groups.push([i, f0, fn]);
+      totalFaces += fn;
+    }
+    const Ctor = mv.fullIndex.constructor || Uint32Array;
+    const newIndex = new Ctor(totalFaces * 3);
+    const newFace = new Int32Array(totalFaces);
+    let fi = 0, ii = 0;
+    for (const [pi, f0, fn] of groups) {
+      for (let k = 0; k < fn; k++) {
+        const f = f0 + k;
+        if (f >= mv.fullFacePart.length) continue;
+        newIndex[ii++] = mv.fullIndex[f * 3];
+        newIndex[ii++] = mv.fullIndex[f * 3 + 1];
+        newIndex[ii++] = mv.fullIndex[f * 3 + 2];
+        newFace[fi++] = pi;
+      }
+    }
+    const idx = fi * 3 === newIndex.length ? newIndex : newIndex.subarray(0, fi * 3);
+    const fpart = fi === newFace.length ? newFace : newFace.subarray(0, fi);
+    geom.setIndex(new TH.BufferAttribute(idx, 1));
+    mv.facePart = fpart;
+    mv.mesh.visible = fi > 0;
+  }
+  if (geom.index) geom.index.needsUpdate = true;
+  if (mv.selectedId) {
+    const sp = mv.partsById.get(String(mv.selectedId));
+    if (sp && !modelFilterMatch(sp)) { mv.selectedId = null; updateModelSelectionBox(); updateModelCard(); }
+  }
+  updateModelFilterChips();
+}
+function setModelFilter(mode) {
+  const m = ['all', 'rest', 'today', 'green'].includes(mode) ? mode : 'all';
+  if ((mv.filterMode || 'all') === m && m !== 'all') return;
+  mv.filterMode = m;
+  if (mv.mesh && window.THREE) {
+    rebuildModelFilter();
+    applyModelColors();
+    renderModel();
+  } else {
+    updateModelFilterChips();
+  }
+}
+function ensureModelPartVisible(partId) {
+  const p = mv.partsById.get(String(partId));
+  if (p && !modelFilterMatch(p) && (mv.filterMode || 'all') !== 'all') setModelFilter('all');
+}
 
 function showModelPrompt(title, text, btnLabel, action) {
   const box = $('#modelPrompt');
@@ -3841,6 +4042,7 @@ function resetModelViewer() {
   mv.eventsBound = false;
   mv.scene = null; mv.camera = null; mv.renderer = null; mv.mesh = null; mv.colors = null;
   mv.facePart = null; mv.raycaster = null;
+  mv.fullIndex = null; mv.fullFacePart = null; mv.faceCount = 0; mv.filterMode = 'all'; mv.recentIds = [];
   mv.parts = []; mv.partsById = new Map(); mv.links = { mains: {}, marks: {} }; mv.connectorMains = new Map();
   mv.green = new Map(); mv.todayIds = new Set(); mv.selectedId = null;
   mv.center = null; mv.target = null; mv.bounds = null; mv.radius = 0; mv.baseRadius = 0;
@@ -3850,6 +4052,8 @@ function resetModelViewer() {
   mv.selectionBox = null; mv.filterRest = false; mv.legendMode = '';
   clearFlashMarkers();
   mv.markerTex = null;
+  updateModelFilterChips();
+  renderModelRecent();
 }
 
 function computeModelBounds() {
@@ -4000,6 +4204,7 @@ function startModelFlash(partIds, persistent) {
   stopModelFlash();
   const arr = (Array.isArray(partIds) ? partIds : [partIds]).map(String).filter(Boolean);
   if (!arr.length) return;
+  if (arr.some(pid => { const fp = mv.partsById.get(pid); return fp && !modelFilterMatch(fp); })) setModelFilter('all');
   mv.flashIds = new Set(arr);
   mv.flashId = arr[0];
   mv.flashOn = false;
@@ -4022,6 +4227,7 @@ function startModelFlash(partIds, persistent) {
 function focusModelPart(partId) {
   const p = mv.partsById.get(String(partId));
   if (!p || !Array.isArray(p.bbox) || !mv.center) return;
+  ensureModelPartVisible(partId);
   const TH = window.THREE;
   const b = p.bbox;
   mv.target = new TH.Vector3((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2);
@@ -4200,6 +4406,8 @@ function hideModelPickHint() {
 
 function selectModelPart(partId) {
   mv.selectedId = partId ? String(partId) : null;
+  const selP = mv.selectedId ? mv.partsById.get(String(mv.selectedId)) : null;
+  if (selP && selP.selectable) pushModelRecent(selP.id);
   updateModelSelectionBox();
   updateModelCard();
   applyModelColors();
@@ -4229,6 +4437,10 @@ function selectPartByTap(clientX, clientY) {
   if (part.selectable) {
     hideModelPickHint();
     const pid = String(part.id);
+    if (mv.green.has(pid)) {
+      selectModelPart(pid);
+      return;
+    }
     if (mv.todayIds.has(pid)) {
       // 再次点击今日已选的黄色主件＝直接移出今日（可点提示条「撤销」恢复）
       if (removeTodayPartByTap(part)) {
@@ -4345,9 +4557,10 @@ function updateModelLegend() {
   }
   const rest = Math.max(0, mv.parts.length - green - today);
   el.innerHTML =
-    `<span data-legend="rest" class="${mv.filterRest ? 'lg-active' : ''}"><i class="lg-dot" style="background:#7d9ab5"></i>未装 ${rest}</span>` +
-    `<span data-legend="today"><i class="lg-dot" style="background:#f0b429"></i>今日 ${today}</span>` +
-    `<span data-legend="green"><i class="lg-dot" style="background:#3fb56b"></i>已装 ${green}</span>`;
+    `<span data-legend="rest" title="未选入今日的件" class="${mv.filterRest ? 'lg-active' : ''}"><i class="lg-dot" style="background:#7d9ab5"></i>未装 ${rest}</span>` +
+    `<span data-legend="today" title="当前日期已选的件（保存日报后成为已装）"><i class="lg-dot" style="background:#f0b429"></i>今日已选 ${today}</span>` +
+    `<span data-legend="green" title="所有已保存日报中登记的已装件（跨日期累计）"><i class="lg-dot" style="background:#3fb56b"></i>已装 ${green}</span>`;
+  updateModelFilterChips();
 }
 
 function updateModelCard() {
@@ -4412,20 +4625,47 @@ function hideModelToast() {
   if (box) box.hidden = true;
 }
 
+function updateModelDateLabel() {
+  const el = $('#modelDateLabel');
+  if (!el || !state.form) return;
+  el.textContent = fmtDateDot(state.form.date) + (state.form.date === isoDate() ? ' 今天' : '');
+}
+
+function renderModelTodayRow() {
+  const box = $('#modelTodayChips');
+  if (!box) return;
+  const parts = (state.form && state.form.parts) || [];
+  const mains = parts.filter(p => String(p.via || p.id) === String(p.id));
+  if (!mains.length) { box.innerHTML = '<span class="mt-empty">暂无，点选主件加入今日</span>'; return; }
+  box.innerHTML = mains.map(m => {
+    const label = m.mark || m.spec || partKindLabel(m.kind);
+    const tip = [m.mark, m.spec, m.axis].filter(Boolean).join(' · ');
+    return `<button type="button" class="mr-chip mt-chip" data-today-chip="${esc(m.id)}" title="${esc(tip)}">${esc(label)}</button>`;
+  }).join('');
+}
+
 function syncModelSelectionState() {
   if (!state.form) return;
-  mv.todayIds = new Set((state.form.parts || []).map(p => String(p.id)));
+  const formParts = state.form.parts || [];
+  // v1.10：今日「标已装」的件带 installed 标记，计入已装而非今日已选
+  mv.todayIds = new Set(formParts.filter(p => !p.installed).map(p => String(p.id)));
   if (mv.parts.length) {
     const installed = computeInstalledParts(state.editingId);
     mv.green = greenSetForModel({ parts: mv.parts }, installed);
+    for (const p of formParts) {
+      if (p && p.installed && mv.partsById.has(String(p.id))) mv.green.set(String(p.id), state.form.date || isoDate());
+    }
   }
   if (mv.selectedId && !mv.partsById.has(String(mv.selectedId))) mv.selectedId = null;
+  rebuildModelFilter();
   updateModelSelectionBox();
   applyModelColors();
   updateModelCard();
   updateModelLegend();
   updateLeakButton();
   refreshLegendPanel();
+  renderModelTodayRow();
+  updateModelDateLabel();
 }
 
 async function loadModelForView() {
@@ -4535,7 +4775,13 @@ async function loadModelFromCacheAndRender(areaId, version, manifest) {
     for (let f = f0; f < f0 + fn && f < faceCount; f++) facePart[f] = i;
   }
   mv.facePart = facePart;
+  mv.fullIndex = glb.indices;
+  mv.fullFacePart = facePart;
+  mv.faceCount = faceCount;
+  mv.filterMode = 'all';
   mv.selectedId = null;
+  mv.recentIds = loadModelRecentIds(areaId).filter(rid => mv.partsById.has(rid) && mv.partsById.get(rid).selectable);
+  renderModelRecent();
   computeModelBounds();
   setModelView('iso');
   mv.loaded = true;
@@ -4560,6 +4806,8 @@ async function openModelView() {
   if (!sec) return;
   mv.open = true;
   sec.hidden = false;
+  updateModelDateLabel();
+  renderModelTodayRow();
   hideModelToast();
   const card = $('#modelCard');
   if (card) card.hidden = true;
@@ -4705,6 +4953,17 @@ function undoModelToast() {
 
 function undoInstalledPart(partId) {
   const id = String(partId);
+  // v1.10：今天「标已装」的件还在今日表单里（可能尚未生成记录），直接从今日移出
+  const formPart = state.form ? (state.form.parts || []).find(p => String(p.id) === id && p.installed) : null;
+  if (formPart) {
+    if (!confirm(`撤销已装：${formPart.mark || formPart.spec || partKindLabel(formPart.kind)}？
+会从今天的选件中移出这一件，并去掉对应工作量。`)) return false;
+    removePartsFromForm(new Set([id]));
+    syncModelSelectionState();
+    if (mv.selectedId && String(mv.selectedId) === id) updateModelCard();
+    toast('已撤销已装');
+    return true;
+  }
   for (const rec of db.records || []) {
     if (!Array.isArray(rec.parts)) continue;
     const idx = rec.parts.findIndex(p => String(p.id) === id);
@@ -5116,6 +5375,8 @@ function bindModelEvents() {
 
   const todayList = $('#todayModelList');
   if (todayList) todayList.addEventListener('click', e => {
+    const row = e.target.closest('[data-today-detail]');
+    if (row) { openTodayPartDetail(row.dataset.todayDetail || ''); return; }
     const btn = e.target.closest('[data-undo-part]');
     if (!btn) return;
     undoTodayPart(btn.dataset.undoPart || '');
@@ -5608,6 +5869,15 @@ function normalizeManualIssues(list) {
   return out;
 }
 
+let lastHiddenAt = 0;
+function resetToTodayOnOpen() {
+  if (!state.form) return;
+  if (state.dirty || mv.open) return;
+  if (state.form.date === isoDate()) return;
+  clearTimeout(draftTimer);
+  loadToday(isoDate());
+}
+
 function updateDateLabels() {
   if (!state.form) return;
   const d = fmtDateDot(state.form.date);
@@ -5661,6 +5931,177 @@ function addManualIssue() {
   renderIssues();
   scheduleDraft();
   toast('已添加问题');
+}
+
+/* ---- 3D 选件：按轴线批量（v1.10） ---- */
+
+function axisGroupKey(part) {
+  const m = String((part && part.axis) || '').match(/(\d+)\s*轴/);
+  return m ? (m[1] + '轴') : '其他';
+}
+
+function axisConnectorEntriesOfMain(main) {
+  const out = [];
+  const seen = new Set();
+  for (const c of linksForMain(mv, main.id, main.mark)) {
+    const cid = String((c && c.partId) || '');
+    if (!cid || seen.has(cid) || !mv.partsById.has(cid)) continue;
+    seen.add(cid);
+    out.push({ cid, c });
+  }
+  return out;
+}
+
+function axisGroupList() {
+  const map = new Map();
+  for (const p of mv.parts || []) {
+    if (!p.selectable) continue;
+    const key = axisGroupKey(p);
+    let g = map.get(key);
+    if (!g) { g = { key, mains: [], connIds: [], num: key === '其他' ? 1e9 : (parseInt(key, 10) || 0) }; map.set(key, g); }
+    g.mains.push(p);
+  }
+  for (const g of map.values()) {
+    const conn = new Set();
+    for (const main of g.mains) for (const e of axisConnectorEntriesOfMain(main)) conn.add(e.cid);
+    g.connIds = [...conn];
+    let mRest = 0, mToday = 0, mGreen = 0, cRest = 0, cToday = 0, cGreen = 0;
+    for (const main of g.mains) {
+      const st = modelPartState(main.id);
+      if (st === 'green') mGreen++; else if (st === 'today') mToday++; else mRest++;
+    }
+    for (const cid of g.connIds) {
+      const st = modelPartState(cid);
+      if (st === 'green') cGreen++; else if (st === 'today') cToday++; else cRest++;
+    }
+    g.counts = { mains: g.mains.length, conns: g.connIds.length, rest: mRest + cRest, today: mToday + cToday, green: mGreen + cGreen };
+    const addSet = new Set(), installSet = new Set();
+    for (const main of g.mains) {
+      const mst = modelPartState(main.id);
+      if (mst === 'green') continue;
+      if (mst === 'rest') addSet.add('m:' + main.id);
+      installSet.add('m:' + main.id);
+      for (const e of axisConnectorEntriesOfMain(main)) {
+        const cst = modelPartState(e.cid);
+        if (cst === 'rest') addSet.add('c:' + e.cid);
+        if (cst !== 'green') installSet.add('c:' + e.cid);
+      }
+    }
+    g.addCount = addSet.size;
+    g.installCount = installSet.size;
+  }
+  return [...map.values()].sort((a, b) => a.num - b.num || String(a.key).localeCompare(String(b.key)));
+}
+
+function renderAxisSheet() {
+  const list = $('#axisSheetList');
+  if (!list) return;
+  const groups = axisGroupList();
+  if (!groups.length) { list.innerHTML = '<div class="empty-tip">当前模型没有可选的轴线</div>'; return; }
+  list.innerHTML = groups.map(g => {
+    const c = g.counts;
+    return `<div class="axis-row">
+      <div class="axis-main"><b>${esc(g.key)}</b><span>主件 ${c.mains} · 小件 ${c.conns} ｜ 未装 ${c.rest} · 今日 ${c.today} · 已装 ${c.green}</span></div>
+      <div class="axis-acts">
+        <button type="button" class="btn mini" data-axis-add="${esc(g.key)}" ${g.addCount ? '' : 'disabled'}>加入今日</button>
+        <button type="button" class="btn mini primary" data-axis-install="${esc(g.key)}" ${g.installCount ? '' : 'disabled'}>标已装</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function openAxisSheet() {
+  if (!mv.loaded) { toast('模型还没加载完成，请稍候'); return; }
+  closeLegendPanel();
+  closeModelSearchResults();
+  hideModelPickHint();
+  renderAxisSheet();
+  openSheet('axisSheet');
+}
+
+function axisAddToToday(key) {
+  if (!state.form) return false;
+  const g = axisGroupList().find(x => x.key === String(key));
+  if (!g) return false;
+  const snapshot = takeSelectionSnapshot();
+  let addedMain = 0, addedConn = 0;
+  const seenConn = new Set();
+  for (const main of g.mains) {
+    const mst = modelPartState(main.id);
+    if (mst === 'green') continue;
+    if (mst !== 'today') {
+      if (addPartEntry(main, main.id)) addedMain += 1;
+    }
+    for (const e of axisConnectorEntriesOfMain(main)) {
+      if (seenConn.has(e.cid)) continue;
+      seenConn.add(e.cid);
+      const cst = modelPartState(e.cid);
+      if (cst === 'green' || cst === 'today') continue;
+      const cp = mv.partsById.get(e.cid) || {};
+      const ok = addPartEntry({
+        id: e.cid,
+        mark: cp.mark || e.c.mark || '',
+        kind: cp.kind || e.c.kind || 'plate',
+        spec: cp.spec || e.c.spec || '',
+        qty: Number(cp.qty) || Number(e.c.qty) || 1,
+        length: cp.length || 0,
+        mainId: String(main.id)
+      }, String(main.id));
+      if (ok) addedConn += 1;
+    }
+  }
+  if (!addedMain && !addedConn) { toast('该轴线的构件已全部在今日或已装'); return false; }
+  const text = `已加入今日：${g.key} 主件 ${addedMain} 件、小件 ${addedConn} 件`;
+  state.lastOp = { type: 'modelAdd', snapshot, text };
+  refreshTodayUI();
+  syncModelSelectionState();
+  scheduleDraft();
+  closeSheet('axisSheet');
+  showModelToast(text);
+  toast(text);
+  return true;
+}
+
+function axisMarkInstalled(key) {
+  if (!state.form) return false;
+  const g = axisGroupList().find(x => x.key === String(key));
+  if (!g) return false;
+  const toMark = new Map();
+  for (const main of g.mains) {
+    const mst = modelPartState(main.id);
+    if (mst === 'green') continue;
+    toMark.set(String(main.id), { part: main, via: String(main.id) });
+    for (const e of axisConnectorEntriesOfMain(main)) {
+      if (toMark.has(e.cid)) continue;
+      if (modelPartState(e.cid) === 'green') continue;
+      toMark.set(e.cid, { part: mv.partsById.get(e.cid), via: String(main.id) });
+    }
+  }
+  if (!toMark.size) { toast('该轴线没有需要标已装的构件'); return false; }
+  if (toMark.size > 1 && !confirm(`将「${g.key}」的 ${toMark.size} 件未装构件标为已装？\n会加入今日清单并随今日日报保存。`)) return false;
+  const snapshot = takeSelectionSnapshot();
+  let marked = 0;
+  for (const { part, via } of toMark.values()) {
+    const id = String(part.id);
+    const existing = (state.form.parts || []).find(p => String(p.id) === id);
+    if (existing) {
+      if (existing.installed) continue;
+      existing.installed = true;
+      marked += 1;
+    } else if (addPartEntry(part, via, { installed: true })) {
+      marked += 1;
+    }
+  }
+  if (!marked) { toast('该轴线的构件已标记'); return false; }
+  const text = `已标已装：${g.key} ${marked} 件`;
+  state.lastOp = { type: 'modelAdd', snapshot, text };
+  refreshTodayUI();
+  syncModelSelectionState();
+  scheduleDraft();
+  closeSheet('axisSheet');
+  showModelToast(text);
+  toast(text);
+  return true;
 }
 
 /* ---- 3D 选件：批量 / 一键清空 / 详情 ---- */
@@ -6033,6 +6474,17 @@ function bindV19Events() {
   });
   const detailBodyEl = $('#detailBody');
   if (detailBodyEl) detailBodyEl.addEventListener('click', e => {
+    const formRem = e.target.closest('[data-form-remove]');
+    if (formRem) {
+      const fp = (state.form && state.form.parts || []).find(x => String(x.id) === String(formRem.dataset.formRemove));
+      if (fp && removeTodayPartByTap(fp)) closePartDetail();
+      return;
+    }
+    const formUndo = e.target.closest('[data-form-undo-installed]');
+    if (formUndo) {
+      if (undoInstalledPart(formUndo.dataset.formUndoInstalled || '')) closePartDetail();
+      return;
+    }
     const btn = e.target.closest('[data-undo-part]');
     if (!btn) return;
     undoTodayPart(btn.dataset.undoPart || '');
@@ -6053,6 +6505,17 @@ function bindV19Events() {
   const detailSheet = $('#detailSheet');
   if (detailSheet) detailSheet.addEventListener('click', e => {
     if (e.target === detailSheet) { closePartDetail(); return; }
+    const formRem = e.target.closest('[data-form-remove]');
+    if (formRem) {
+      const fp = (state.form && state.form.parts || []).find(x => String(x.id) === String(formRem.dataset.formRemove));
+      if (fp && removeTodayPartByTap(fp)) closePartDetail();
+      return;
+    }
+    const formUndo = e.target.closest('[data-form-undo-installed]');
+    if (formUndo) {
+      if (undoInstalledPart(formUndo.dataset.formUndoInstalled || '')) closePartDetail();
+      return;
+    }
     const loc = e.target.closest('[data-detail-locate]');
     if (loc) {
       const id = loc.dataset.detailLocate || mv.detailPartId;
@@ -6105,6 +6568,48 @@ function bindV19Events() {
   bindNumSheetEvents();
 }
 
+function bindV110Events() {
+  const chips = $('#modelFilterChips');
+  if (chips) chips.addEventListener('click', e => {
+    const btn = e.target.closest('[data-mfilter]');
+    if (!btn) return;
+    setModelFilter(btn.dataset.mfilter || 'all');
+  });
+  const recent = $('#modelRecentChips');
+  if (recent) recent.addEventListener('click', e => {
+    const btn = e.target.closest('[data-recent-id]');
+    if (!btn) return;
+    const id = btn.dataset.recentId || '';
+    const p = mv.partsById.get(String(id));
+    if (!p) return;
+    if (!modelFilterMatch(p)) setModelFilter('all');
+    selectModelPart(id);
+    focusModelPart(id);
+    closeModelSearchResults();
+  });
+  const todayChips = $('#modelTodayChips');
+  if (todayChips) todayChips.addEventListener('click', e => {
+    const btn = e.target.closest('[data-today-chip]');
+    if (!btn) return;
+    const id = btn.dataset.todayChip || '';
+    const p = mv.partsById.get(String(id));
+    if (!p) { openTodayPartDetail(id); return; }
+    if (!modelFilterMatch(p)) setModelFilter('all');
+    selectModelPart(id);
+    focusModelPart(id);
+    openPartDetail(id);
+  });
+  const axisBtn = $('#modelAxisBtn');
+  if (axisBtn) axisBtn.addEventListener('click', openAxisSheet);
+  const axisList = $('#axisSheetList');
+  if (axisList) axisList.addEventListener('click', e => {
+    const addBtn = e.target.closest('[data-axis-add]');
+    if (addBtn) { axisAddToToday(addBtn.dataset.axisAdd || ''); return; }
+    const instBtn = e.target.closest('[data-axis-install]');
+    if (instBtn) axisMarkInstalled(instBtn.dataset.axisInstall || '');
+  });
+}
+
 function showMoreTabIfNeededForToday() {
   if (state.view === 'more') showView('today');
 }
@@ -6117,6 +6622,7 @@ function init() {
   bindModelEvents();
   bindV18Events();
   bindV19Events();
+  bindV110Events();
   initKeyboardGuard();
   applyDisplayPrefs();
   syncSettingsUI();

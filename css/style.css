@@ -716,7 +716,7 @@ body.keyboard-open .bottom-action { display: none; }
 .model-toast { position: absolute; left: 8px; right: 8px; bottom: 110px; background: rgba(20,40,35,.93); color: #fff; border-radius: 12px; padding: 8px 10px; display: flex; align-items: center; gap: 8px; z-index: 6; flex-wrap: wrap; }
 .model-toast[hidden] { display: none; }
 .model-toast span { flex: 1; min-width: 130px; font-size: 13px; }
-.model-toast .icon-btn { color: #fff; }
+.model-toast .icon-btn { color: #fff; background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.25); }
 .miss-dialog { position: absolute; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: flex-end; justify-content: center; z-index: 8; }
 .miss-dialog[hidden] { display: none; }
 .miss-box { width: min(560px, 100%); max-height: 74%; overflow: auto; background: #fff; border-radius: 16px 16px 0 0; padding: 14px; }
@@ -1017,3 +1017,45 @@ details.fold-card[open] > summary::after { content: '收起'; }
 .num-wheel-item.active { color: var(--brand); font-size: 24px; font-weight: 800; opacity: 1; }
 .num-wheel:focus { outline: none; }
 [data-theme="dark"] .num-wheel-box { background: var(--card); }
+
+
+/* v1.10.0 3D 筛选 / 最近点选 / 按轴线批量 */
+.model-filter-row { display: flex; align-items: center; gap: 6px; min-height: 32px; }
+.mf-chips { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.mf-chips::-webkit-scrollbar { display: none; }
+.mf-chip { flex: none; border: 1px solid rgba(15,107,92,.22); background: rgba(255,255,255,.94); color: #27423a; border-radius: 999px; font-size: 12px; font-weight: 600; padding: 5px 9px; min-height: 30px; white-space: nowrap; }
+.mf-chip b { font-weight: 700; font-size: 11px; opacity: .85; margin-left: 2px; }
+.mf-chip.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+.mf-axis-btn { flex: none; background: rgba(255,255,255,.94); min-height: 30px; padding: 4px 10px; }
+.model-recent-row { display: flex; align-items: center; gap: 6px; overflow: hidden; min-height: 26px; }
+.model-recent-row[hidden] { display: none !important; }
+.mr-label { font-size: 11px; color: #5a6b73; flex: none; }
+.mr-chips { display: flex; gap: 4px; overflow-x: auto; min-width: 0; flex: 1; scrollbar-width: none; }
+.mr-chips::-webkit-scrollbar { display: none; }
+.mr-chip { flex: none; font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid rgba(34,80,110,.18); background: rgba(255,255,255,.92); color: #234; min-height: 24px; white-space: nowrap; }
+.axis-list { display: flex; flex-direction: column; gap: 8px; }
+.axis-row { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 9px 10px; background: var(--soft, #f6f9f8); }
+.axis-main { flex: 1; min-width: 0; }
+.axis-main b { display: block; font-size: 15px; }
+.axis-main span { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; line-height: 1.45; }
+.axis-acts { display: flex; gap: 6px; flex: none; }
+.axis-acts .btn { min-height: 32px; padding: 2px 9px; font-size: 12px; white-space: nowrap; }
+.model-pick-hint { top: 196px; }
+.model-update-banner { top: 158px; }
+[data-theme="dark"] .mf-chip, [data-theme="dark"] .mr-chip, [data-theme="dark"] .mf-axis-btn { background: #1b2723; color: var(--ink); border-color: var(--line); }
+[data-theme="dark"] .mf-chip.active { background: var(--brand); color: #fff; }
+[data-theme="dark"] .axis-row { background: #1b2723; }
+[data-theme="dark"] .mr-label { color: var(--muted); }
+
+
+/* v1.10.1 日期可见 / 今日已选常显（工程量页 + 3D 页） */
+.tpf-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; font-weight: 600; padding: 4px 0; color: var(--ink); }
+.today-model-item.tmi-clickable { cursor: pointer; }
+.today-model-item.tmi-clickable:active { background: #f1f8f5; }
+.tmi-arrow { font-size: 12px; color: var(--brand); flex: none; font-weight: 600; }
+.model-date-tag { font-size: 11px; font-weight: 600; background: rgba(255,255,255,.18); color: #fff; border-radius: 6px; padding: 2px 6px; white-space: nowrap; }
+.model-today-row { display: flex; align-items: center; gap: 6px; min-height: 26px; overflow: hidden; }
+.mt-empty { font-size: 11px; color: #5a6b73; white-space: nowrap; }
+.mt-chip { background: rgba(255,242,204,.95); border-color: rgba(240,180,41,.55); color: #5a4300; font-weight: 600; }
+[data-theme="dark"] .mt-empty { color: var(--muted); }
+[data-theme="dark"] .mt-chip { background: #3a2e12; border-color: #6b5320; color: #f6d98b; }
