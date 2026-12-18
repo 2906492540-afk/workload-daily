@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.9.0';
+const APP_VERSION = 'v1.9.1';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -3426,6 +3426,33 @@ function removePartsFromForm(idSet) {
   refreshTodayUI();
 }
 
+function removeTodayPartByTap(part) {
+  if (!state.form || !part) return false;
+  const id = String(part.id);
+  const parts = state.form.parts || [];
+  if (!parts.some(p => String(p.id) === id)) return false;
+  const snapshot = takeSelectionSnapshot();
+  // 主件移出时，连带移除通过它加入的配套连接件/螺栓
+  const removeIds = new Set([id]);
+  for (const p of parts) {
+    if (String(p.id) === id) continue;
+    if (String(p.via || '') === id || String(p.mainId || '') === id) removeIds.add(String(p.id));
+  }
+  const removed = parts.filter(p => removeIds.has(String(p.id)));
+  state.form.parts = parts.filter(p => !removeIds.has(String(p.id)));
+  for (const p of removed) removeCodeForPart(p);
+  state.form.ignored = (state.form.ignored || []).filter(x => !removeIds.has(String(x)));
+  const label = part.mark || part.spec || '主件';
+  const extra = removed.length > 1 ? `（含配套 ${removed.length - 1} 件）` : '';
+  const text = `已移出今日：${label}${extra}`;
+  state.lastOp = { type: 'modelAdd', snapshot, text };
+  refreshTodayUI();
+  syncModelSelectionState();
+  scheduleDraft();
+  showModelToast(text);
+  return true;
+}
+
 function undoTodayPart(partId) {
   if (!state.form) return;
   const part = (state.form.parts || []).find(p => String(p.id) === String(partId));
@@ -4199,7 +4226,20 @@ function selectPartByTap(clientX, clientY) {
     else showModelPickHint('批量模式：点主件选择，点连接件会选中它的主件');
     return;
   }
-  if (part.selectable) { hideModelPickHint(); selectModelPart(String(part.id)); return; }
+  if (part.selectable) {
+    hideModelPickHint();
+    const pid = String(part.id);
+    if (mv.todayIds.has(pid)) {
+      // 再次点击今日已选的黄色主件＝直接移出今日（可点提示条「撤销」恢复）
+      if (removeTodayPartByTap(part)) {
+        showModelPickHint(`已移出今日：${part.mark || part.spec || '主件'}（再点可重新加入）`);
+      }
+      selectModelPart(pid);
+      return;
+    }
+    selectModelPart(pid);
+    return;
+  }
   const owners = ownerMainsForConnector(part.id)
     .map(mid => mv.partsById.get(String(mid)))
     .filter(Boolean);
@@ -4351,8 +4391,8 @@ function updateModelCard() {
       btn.hidden = true;
       undo.hidden = false;
     } else if (isToday) {
-      btn.textContent = '已加入今日';
-      btn.disabled = true;
+      btn.textContent = '移出今日';
+      btn.disabled = false;
     } else if (!part.selectable) {
       btn.hidden = true;
     }
@@ -5010,7 +5050,13 @@ function bindModelEvents() {
   const cardBtn = $('#modelCardBtn');
   if (cardBtn) cardBtn.addEventListener('click', () => {
     const part = mv.selectedId ? mv.partsById.get(String(mv.selectedId)) : null;
-    if (part && part.selectable) addModelMainWithCheck(part);
+    if (!part || !part.selectable) return;
+    if (mv.todayIds.has(String(part.id))) {
+      removeTodayPartByTap(part);
+      selectModelPart(String(part.id));
+    } else {
+      addModelMainWithCheck(part);
+    }
   });
   const cardUndo = $('#modelCardUndo');
   if (cardUndo) cardUndo.addEventListener('click', () => {
@@ -5599,6 +5645,7 @@ function openSheet(id) {
 function closeSheet(id) {
   const el = $('#' + id);
   if (el) el.hidden = true;
+  if (id === 'numSheet') numSheetTarget = null;
 }
 
 function addManualIssue() {
@@ -5760,7 +5807,7 @@ function openPartDetail(partId) {
   let act = `<button type="button" class="btn small" data-detail-locate="${esc(id)}">定位</button>`;
   if (part.selectable) {
     if (greenDate) act += `<button type="button" class="btn small danger ghost" data-detail-undo-installed="${esc(id)}">撤销已装</button>`;
-    else if (isToday) act += `<button type="button" class="btn small" disabled>已加入今日</button>`;
+    else if (isToday) act += `<button type="button" class="btn small danger ghost" data-detail-remove="${esc(id)}">移出今日</button>`;
     else act += `<button type="button" class="btn small primary" data-detail-add="${esc(id)}">加入今日</button>`;
   }
   if (actions) actions.innerHTML = act;
@@ -5768,6 +5815,123 @@ function openPartDetail(partId) {
 }
 
 let numSheetTarget = null;
+let numSheetValues = [];
+let numSheetIndex = 0;
+let numSheetWheelRAF = 0;
+let numSheetWheelBound = false;
+const NUM_WHEEL_ITEM_H = 48;
+
+function numSheetFmt(v) { return String(Math.round(v * 1000) / 1000); }
+function numSheetRange(inp) {
+  const step = Math.abs(parseFloat(inp.step || '1')) || 1;
+  let min = parseFloat(inp.min);
+  if (!isFinite(min) || min < 0) min = 0;
+  let max = parseFloat(inp.max);
+  if (!isFinite(max) || max <= min) max = step < 1 ? 24 : 99;
+  const cur = parseFloat(num(inp.value));
+  if (isFinite(cur) && cur > max) max = Math.ceil(cur / step) * step;
+  return { min, max, step };
+}
+function numSheetBuildValues(inp) {
+  const { min, max, step } = numSheetRange(inp);
+  const arr = [];
+  const n = Math.floor((max - min) / step + 1e-9);
+  for (let i = 0; i <= n; i++) arr.push(Math.round((min + i * step) * 1000) / 1000);
+  return arr;
+}
+function numSheetNearestIndex(v) {
+  if (!numSheetValues.length) return 0;
+  let best = 0, bestD = Infinity;
+  for (let i = 0; i < numSheetValues.length; i++) {
+    const d = Math.abs(numSheetValues[i] - v);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
+function numSheetSetActive(idx) {
+  const list = $('#numSheetWheelList');
+  if (!list) return;
+  const items = list.querySelectorAll('.num-wheel-item');
+  for (let i = 0; i < items.length; i++) items[i].classList.toggle('active', i === idx);
+}
+function numSheetScrollTo(idx, smooth) {
+  const wheel = $('#numSheetWheel');
+  if (!wheel) return;
+  const top = Math.max(0, idx * NUM_WHEEL_ITEM_H);
+  if (smooth && typeof wheel.scrollTo === 'function') {
+    try { wheel.scrollTo({ top, behavior: 'smooth' }); return; } catch (e) {}
+  }
+  wheel.scrollTop = top;
+}
+function numSheetPickIndex(idx) {
+  if (!numSheetValues.length) return;
+  idx = Math.max(0, Math.min(numSheetValues.length - 1, idx));
+  numSheetIndex = idx;
+  numSheetSetActive(idx);
+  const input = $('#numSheetInput');
+  if (input) input.value = numSheetFmt(numSheetValues[idx]);
+}
+function numSheetStep(delta) {
+  const input = $('#numSheetInput');
+  const cur = input ? parseFloat(num(input.value)) : NaN;
+  let idx = isFinite(cur) ? numSheetNearestIndex(cur) : numSheetIndex;
+  idx = Math.max(0, Math.min(numSheetValues.length - 1, idx + delta));
+  numSheetPickIndex(idx);
+  numSheetScrollTo(idx, false);
+}
+function bindNumSheetEvents() {
+  if (numSheetWheelBound) return;
+  const wheel = $('#numSheetWheel');
+  const list = $('#numSheetWheelList');
+  if (!wheel || !list) return;
+  numSheetWheelBound = true;
+  wheel.addEventListener('scroll', () => {
+    if (numSheetWheelRAF) return;
+    numSheetWheelRAF = requestAnimationFrame(() => {
+      numSheetWheelRAF = 0;
+      const sheet = $('#numSheet');
+      if (!sheet || sheet.hidden) return;
+      const idx = Math.max(0, Math.min(numSheetValues.length - 1, Math.round(wheel.scrollTop / NUM_WHEEL_ITEM_H)));
+      if (idx !== numSheetIndex) numSheetPickIndex(idx);
+    });
+  }, { passive: true });
+  list.addEventListener('click', e => {
+    const item = e.target.closest('.num-wheel-item');
+    if (!item) return;
+    const idx = Number(item.dataset.numI) || 0;
+    numSheetPickIndex(idx);
+    numSheetScrollTo(idx, true);
+  });
+  const minus = $('#numSheetMinus');
+  const plus = $('#numSheetPlus');
+  if (minus) minus.addEventListener('click', () => numSheetStep(-1));
+  if (plus) plus.addEventListener('click', () => numSheetStep(1));
+  const input = $('#numSheetInput');
+  if (input) {
+    input.addEventListener('input', () => {
+      const v = parseFloat(num(input.value));
+      if (!isFinite(v)) return;
+      const idx = numSheetNearestIndex(v);
+      if (numSheetValues[idx] === v) {
+        numSheetIndex = idx;
+        numSheetSetActive(idx);
+        numSheetScrollTo(idx, false);
+      }
+    });
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); applyNumSheet(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); numSheetStep(1); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); numSheetStep(-1); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeNumSheet(); }
+    });
+  }
+  wheel.addEventListener('keydown', e => {
+    if (e.key === 'ArrowUp') { e.preventDefault(); numSheetStep(1); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); numSheetStep(-1); }
+    else if (e.key === 'Enter') { e.preventDefault(); applyNumSheet(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeNumSheet(); }
+  });
+}
 function openNumSheetFor(inp) {
   if (!inp || inp.disabled || inp.readOnly) return;
   if (inp.closest('#numSheet')) return;
@@ -5780,13 +5944,27 @@ function openNumSheetFor(inp) {
   const field = inp.closest('.num-field');
   if (field) { const lab = field.querySelector('.num-label'); if (lab) label = lab.textContent.trim(); }
   if (!label && inp.placeholder) label = inp.placeholder;
-  if (!label) label = String(inp.getAttribute('aria-label') || '') || '输入数字';
+  if (!label) label = String(inp.getAttribute('aria-label') || '') || '选择数字';
   if (title) title.textContent = label;
   input.step = inp.step || '1';
   input.min = inp.min || '0';
-  input.value = inp.value || '';
+  input.max = inp.max || '';
+  numSheetValues = numSheetBuildValues(inp);
+  const cur = parseFloat(num(inp.value));
+  const safeCur = isFinite(cur) && cur >= 0 ? cur : 0;
+  input.value = numSheetFmt(safeCur);
+  numSheetIndex = numSheetNearestIndex(safeCur);
   sheet.hidden = false;
-  try { input.focus(); input.select(); } catch (e) {}
+  bindNumSheetEvents();
+  const list = $('#numSheetWheelList');
+  if (list) {
+    list.innerHTML = numSheetValues.map((v, i) =>
+      `<button type="button" class="num-wheel-item" data-num-i="${i}" role="option">${numSheetFmt(v)}</button>`).join('');
+  }
+  numSheetSetActive(numSheetIndex);
+  numSheetScrollTo(numSheetIndex, false);
+  const wheel = $('#numSheetWheel');
+  if (wheel) { try { wheel.focus({ preventScroll: true }); } catch (e) {} }
 }
 function closeNumSheet() {
   const sheet = $('#numSheet');
@@ -5896,6 +6074,15 @@ function bindV19Events() {
       if (p) { addModelMainWithCheck(p); if (mv.detailPartId) openPartDetail(p.id); }
       return;
     }
+    const rem = e.target.closest('[data-detail-remove]');
+    if (rem) {
+      const p = mv.partsById.get(String(rem.dataset.detailRemove));
+      if (p && removeTodayPartByTap(p)) {
+        if (mv.detailPartId) openPartDetail(p.id);
+        if (mv.selectedId && String(mv.selectedId) === String(p.id)) selectModelPart(String(p.id));
+      }
+      return;
+    }
     const undo = e.target.closest('[data-detail-undo-installed]');
     if (undo) {
       if (undoInstalledPart(undo.dataset.detailUndoInstalled || '')) {
@@ -5913,21 +6100,9 @@ function bindV19Events() {
     e.preventDefault();
     openNumSheetFor(inp);
   });
-  document.addEventListener('wheel', e => {
-    const inp = e.target.closest && e.target.closest('input[type="number"]');
-    if (!inp || inp.closest('#numSheet') || inp.closest('.model-page') || inp.offsetParent === null) return;
-    e.preventDefault();
-    const stepVal = Math.abs(parseFloat(inp.step || '1')) || 1;
-    let v = parseFloat(inp.value); if (!isFinite(v)) v = 0;
-    v = Math.max(0, Math.round((v + (e.deltaY < 0 ? stepVal : -stepVal)) * 1000) / 1000);
-    inp.value = String(v);
-    inp.dispatchEvent(new Event('input', { bubbles: true }));
-    inp.dispatchEvent(new Event('change', { bubbles: true }));
-  }, { passive: false });
   const numOk = $('#numSheetOk'); if (numOk) numOk.addEventListener('click', applyNumSheet);
   const numCancel = $('#numSheetCancel'); if (numCancel) numCancel.addEventListener('click', closeNumSheet);
-  const numInput = $('#numSheetInput');
-  if (numInput) numInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); applyNumSheet(); } });
+  bindNumSheetEvents();
 }
 
 function showMoreTabIfNeededForToday() {

@@ -1002,3 +1002,18 @@ details.fold-card[open] > summary::after { content: '收起'; }
 .model-card-meta { font-size: 12px; }
 .mch-btns { display: flex; gap: 4px; flex: none; }
 .mch-btns .btn { min-height: 32px !important; padding: 2px 10px; }
+
+/* v1.9.1 数字滚轮选择器 */
+.sheet-num .num-sheet-input { font-size: 28px; text-align: center; font-weight: 700; height: 56px; margin: 2px 0 8px; width: 100%; }
+.num-wheel-stage { display: flex; align-items: center; gap: 8px; margin: 2px 0 12px; }
+.num-wheel-step { width: 52px; height: 52px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); font-size: 26px; font-weight: 700; color: var(--ink); flex: none; touch-action: manipulation; }
+.num-wheel-step:active { transform: scale(.96); background: var(--brand-soft); }
+.num-wheel-box { position: relative; flex: 1; min-width: 0; height: 144px; border: 1px solid var(--line); border-radius: 16px; background: var(--soft, #f5f7f6); overflow: hidden; }
+.num-wheel-band { position: absolute; left: 6px; right: 6px; top: 48px; height: 48px; border-radius: 12px; background: var(--brand-soft); pointer-events: none; }
+.num-wheel { position: relative; height: 100%; overflow-y: auto; scroll-snap-type: y mandatory; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.num-wheel::-webkit-scrollbar { display: none; }
+.num-wheel-list { padding: 48px 0; }
+.num-wheel-item { display: flex; align-items: center; justify-content: center; height: 48px; width: 100%; border: 0; background: transparent; font: inherit; font-size: 18px; font-weight: 600; color: var(--muted); scroll-snap-align: center; opacity: .55; cursor: pointer; }
+.num-wheel-item.active { color: var(--brand); font-size: 24px; font-weight: 800; opacity: 1; }
+.num-wheel:focus { outline: none; }
+[data-theme="dark"] .num-wheel-box { background: var(--card); }
