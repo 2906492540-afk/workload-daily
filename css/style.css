@@ -916,3 +916,89 @@ body.large-font .hint, body.large-font .hint-inline { font-size: 14px; }
 [data-theme="dark"] .stat-grid .stat, [data-theme="dark"] .area-stat-status { color: var(--ink); }
 [data-theme="dark"] .area-opt { background: #22312b; }
 [data-theme="dark"] .output-card, [data-theme="dark"] .report-output { background: var(--card); color: var(--ink); }
+
+/* ================= v1.9 信息架构改版 ================= */
+.appbar-tools { display: flex; align-items: center; gap: 8px; }
+.more-btn { border: 1px solid rgba(255,255,255,.35); background: rgba(255,255,255,.14); color: #fff; border-radius: 999px; padding: 6px 12px; font-size: 13px; line-height: 1.2; min-height: 34px; }
+.more-btn.active { background: #fff; color: var(--brand-2); font-weight: 700; }
+.date-card-single { display: block; }
+.date-nav-row { display: flex; align-items: flex-end; gap: 8px; }
+.date-nav-row .date-field { flex: 1; margin: 0; }
+.day-btn { width: 48px; height: 48px; font-size: 26px; line-height: 1; padding: 0; border-radius: 12px; flex: none; }
+.date-quick-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.quick-nav-card { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 10px; }
+.quick-nav { display: flex; align-items: center; justify-content: center; gap: 4px; border: 1px solid var(--line); background: var(--card); border-radius: 12px; padding: 12px 6px; font-size: 15px; font-weight: 600; color: var(--ink); min-height: 52px; }
+.quick-nav span { font-size: 12px; color: var(--muted); }
+.empty-report { text-align: center; color: var(--muted); }
+.empty-report p { margin: 4px 0; }
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 2px 4px 10px; }
+.page-head h1 { font-size: 20px; margin: 0; }
+.more-tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+.more-tab { flex: 1; border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 10px 6px; font-size: 15px; font-weight: 600; color: var(--muted); min-height: 44px; }
+.more-tab.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+.more-pane[hidden] { display: none; }
+details.fold-card > summary, .today-parts-fold > summary { list-style: none; cursor: pointer; }
+details.fold-card > summary::-webkit-details-marker, .today-parts-fold > summary::-webkit-details-marker { display: none; }
+details.fold-card > summary::after { content: '展开'; margin-left: auto; font-size: 12px; color: var(--brand); font-weight: 600; flex: none; }
+details.fold-card[open] > summary::after { content: '收起'; }
+.summary-line { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.summary-line h2 { margin: 0; flex: none; }
+.strip-card { display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left; border: 1px solid var(--line); cursor: pointer; font: inherit; color: inherit; padding: 14px 16px; margin-bottom: 14px; }
+.strip-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.strip-count { font-size: 12px; font-weight: 600; color: var(--brand); background: var(--brand-soft); border-radius: 999px; padding: 2px 9px; }
+.strip-arrow { color: var(--muted); font-size: 20px; line-height: 1; }
+.today-parts-fold { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 10px; }
+.today-parts-fold > summary { display: flex; align-items: center; justify-content: space-between; font-size: 14px; font-weight: 600; padding: 4px 0; color: var(--ink); }
+.today-parts-fold > summary::after { content: '展开'; font-size: 12px; color: var(--brand); font-weight: 600; }
+.today-parts-fold[open] > summary::after { content: '收起'; }
+#todayModelList { margin: 8px 0; }
+.tmi-compact { font-size: 14px; line-height: 1.7; color: var(--ink); word-break: break-word; }
+.tmi-compact b { font-weight: 700; }
+.model-card-main { display: flex; flex-direction: column; gap: 4px; }
+.mch-btns { display: flex; align-items: center; gap: 6px; flex: none; }
+.model-card-actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.model-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.batch-bar { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; align-items: center; gap: 8px; justify-content: center; background: rgba(255,255,255,.96); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; z-index: 15; box-shadow: 0 4px 18px rgba(0,0,0,.12); }
+.batch-bar span { margin-right: auto; font-weight: 600; font-size: 14px; }
+.sub-card { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-top: 10px; background: var(--card); }
+.sub-card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.plan-add-row { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+.plan-add-row input { flex: 1; min-width: 0; }
+.head-actions { display: flex; align-items: center; gap: 6px; }
+.detail-body { font-size: 14px; line-height: 1.7; }
+.detail-body .db-row { display: flex; gap: 8px; margin: 3px 0; }
+.detail-body .db-label { color: var(--muted); flex: none; min-width: 4.5em; }
+.detail-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.sheet { max-height: 88vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.sheet-num .num-sheet-input { font-size: 30px; text-align: center; font-weight: 700; height: 64px; margin: 8px 0 12px; width: 100%; }
+.manual-issue-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin-top: 8px; }
+.manual-issue-item .mi-main { flex: 1; word-break: break-word; }
+.manual-issue-item .mi-area { font-size: 12px; color: var(--muted); margin-right: 6px; }
+.num-box input { cursor: pointer; }
+.labor-block .num-box input { font-size: 17px; }
+#view-labor .labor-grid { grid-template-columns: 1fr 1fr; }
+#modelCardParts, #modelCardOrient { display: none !important; }
+#modelCard .model-card-actions .btn { min-height: 44px; }
+.model-card { left: 8px; right: 8px; bottom: 8px; }
+.detail-parts { margin-top: 6px; }
+[data-theme="dark"] .batch-bar { background: rgba(30,44,38,.96); }
+[data-theme="dark"] .strip-count { background: rgba(63,181,107,.18); }
+@media (max-width: 360px) {
+  .quick-nav { font-size: 13px; }
+  .date-nav-row { gap: 5px; }
+  .day-btn { width: 42px; }
+}
+
+/* v1.9.1 fixes */
+.appbar { align-items: center; gap: 8px; }
+.appbar-main { flex: 1 1 auto; min-width: 0; }
+.appbar-right { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.appbar-tools { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.appbar .last-saved { color: rgba(255,255,255,.82); font-size: 11px; white-space: nowrap; margin: 0; min-height: 0; max-width: 96px; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+.more-btn { white-space: nowrap; flex: none; padding: 5px 10px; min-height: 30px; font-size: 12px; }
+.batch-bar[hidden] { display: none !important; }
+.model-card-title { font-size: 14px; line-height: 1.35; }
+.model-card { padding: 10px 12px; }
+.model-card-meta { font-size: 12px; }
+.mch-btns { display: flex; gap: 4px; flex: none; }
+.mch-btns .btn { min-height: 32px !important; padding: 2px 10px; }

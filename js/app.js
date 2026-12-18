@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.8.0';
+const APP_VERSION = 'v1.9.0';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -277,7 +277,8 @@ function migrateDb(d) {
       areaStatus: Object.assign({}, rec.areaStatus && typeof rec.areaStatus === 'object' ? rec.areaStatus : {}),
       works: (Array.isArray(rec.works) ? rec.works : []).map(migrateWork),
       parts: normalizeParts(rec.parts),
-      ignored: normalizeIgnored(rec.ignored)
+      ignored: normalizeIgnored(rec.ignored),
+      manualIssues: normalizeManualIssues(rec.manualIssues)
     };
     // v1.2 兼容镜像字段：如果回退到旧版，旧版仍能读取人工与机具
     out.machines = legacyMachinesFromMachinery(out.machinery);
@@ -336,7 +337,8 @@ let state = {
   dirty: false,
   copiedFrom: '',
   lastOp: null,
-  progressArea: 'all'
+  progressArea: 'all',
+  moreTab: 'progress'
 };
 let draftTimer = null;
 
@@ -784,7 +786,8 @@ function recordToForm(rec) {
       return { areaId: w.areaId || '', desc: w.desc || '', codes };
     }),
     parts: normalizeParts(rec.parts),
-    ignored: normalizeIgnored(rec.ignored)
+    ignored: normalizeIgnored(rec.ignored),
+    manualIssues: normalizeManualIssues(rec.manualIssues)
   };
 }
 
@@ -799,7 +802,8 @@ function cloneForm(f) {
     areaStatus: { ...f.areaStatus },
     works: f.works.map(w => ({ areaId: w.areaId, desc: w.desc, codes: [...w.codes] })),
     parts: (f.parts || []).map(p => ({ ...p })),
-    ignored: [...(f.ignored || [])]
+    ignored: [...(f.ignored || [])],
+    manualIssues: (f.manualIssues || []).map(m => ({ ...m }))
   };
 }
 
@@ -825,7 +829,8 @@ function newForm(date) {
     areaStatus: {},
     works: areaId ? [{ areaId, desc: '', codes: [] }] : [],
     parts: [],
-    ignored: []
+    ignored: [],
+    manualIssues: []
   };
 }
 
@@ -1026,6 +1031,7 @@ function showOutput(text) {
   state.lastOutput = text;
   const wrap = $('#reportOutputWrap');
   wrap.hidden = false;
+  const er = $('#emptyReport'); if (er) er.hidden = true;
   $('#reportOutput').value = text;
   fitReportEditor();
   requestAnimationFrame(fitReportEditor);
@@ -1034,6 +1040,7 @@ function showOutput(text) {
 function hideOutput() {
   state.lastOutput = '';
   $('#reportOutputWrap').hidden = true;
+  const er = $('#emptyReport'); if (er) er.hidden = false;
   $('#reportOutput').value = '';
   $('#reportOutput').style.height = '';
 }
@@ -1144,7 +1151,7 @@ function refreshTodayUI() {
   updateHeaderTitle();
   updateAreaBadge();
   updateLastSaved();
-  decorateSteppers($('#view-today'));
+  updateDateLabels();
 }
 
 function setLaborInputs() {
@@ -1282,6 +1289,9 @@ function updateTaskPreview(i) {
 
 function issueLinesForForm(f) {
   const lines = [];
+  for (const m of normalizeManualIssues(f.manualIssues)) {
+    lines.push(m.area ? `${m.area}：${m.text}` : m.text);
+  }
   for (const t of (f.tasks || [])) {
     if (t.status && t.status !== 'done') lines.push(taskReportSentence(t));
   }
@@ -1308,16 +1318,45 @@ function planTextForReport(rec) {
     const s = taskSentence(t);
     if (s && !lines.includes(s)) lines.push(s);
   }
+  for (const m of normalizeManualIssues(rec.manualIssues)) {
+    if (!m.toPlan) continue;
+    const s = m.area ? `${m.area}：${m.text}` : m.text;
+    if (s && !lines.includes(s)) lines.push(s);
+  }
   return lines.length ? lines.join('\n') : '暂无。';
 }
 
+function manualIssueHTML(m, i) {
+  return `<div class="manual-issue-item">
+    <div class="mi-main"><span class="mi-area">${m.area ? esc(m.area) : '未指定区域'}</span>${esc(m.text)}${m.toPlan ? ' <span class="hint-inline">带入明日安排</span>' : ''}</div>
+    <button type="button" class="btn mini" data-del-manual-issue="${i}">删除</button>
+  </div>`;
+}
+
 function renderIssues() {
+  if (!state.form) return;
   const el = $('#issueList');
-  if (!el || !state.form) return;
   const lines = issueLinesForForm(state.form);
-  el.innerHTML = lines.length
-    ? `<ul class="issue-list">${lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>`
-    : '<div class="empty-tip">暂无问题与报验</div>';
+  const manual = normalizeManualIssues(state.form.manualIssues);
+  const auto = [];
+  for (const t of (state.form.tasks || [])) {
+    if (t.status && t.status !== 'done') auto.push(taskReportSentence(t));
+  }
+  for (const [areaId, status] of Object.entries(state.form.areaStatus || {})) {
+    if (status !== 'pending_inspection') continue;
+    const area = areaById(areaId);
+    if (area) auto.push(`${area.name}：安装完成待报验`);
+  }
+  if (el) {
+    el.innerHTML = auto.length
+      ? `<ul class="issue-list">${auto.map(l => `<li>${esc(l)}</li>`).join('')}</ul>`
+      : '<div class="empty-tip">暂无自动问题与报验</div>';
+  }
+  const mel = $('#manualIssueList');
+  if (mel) mel.innerHTML = manual.length ? manual.map(manualIssueHTML).join('') : '';
+  const sc = $('#issueStripCount');
+  if (sc) sc.textContent = `${lines.length} 条`;
+  updatePlanStripCount();
 }
 
 function renderTonnage() {
@@ -1701,6 +1740,7 @@ function formToRecord() {
     works,
     parts: normalizeParts(f.parts),
     ignored: normalizeIgnored(f.ignored),
+    manualIssues: normalizeManualIssues(f.manualIssues),
     createdAt: existing ? (existing.createdAt || now) : now,
     updatedAt: now
   };
@@ -1735,6 +1775,7 @@ function generateFromForm() {
   refreshTodayUI();
   updateLastSaved();
 
+  showView('today');
   const text = buildReportText(rec);
   showOutput(text);
   toast('已保存并生成日报');
@@ -2539,15 +2580,32 @@ async function checkForUpdate() {
 
 /* ================= 视图切换 ================= */
 
-function showView(view) {
-  state.view = view;
-  $$('.view').forEach(sec => { sec.hidden = sec.id !== 'view-' + view; });
-  $$('.tab').forEach(btn => btn.classList.toggle('active', btn.dataset.view === view));
+function showView(view, sub) {
+  const legacy = { progress: 'more', data: 'more', settings: 'more' };
+  let target = legacy[view] || view;
+  let moreTab = legacy[view] ? view : sub;
+  state.view = target;
+  $$('.view').forEach(sec => { sec.hidden = sec.id !== 'view-' + target; });
+  $$('.tab').forEach(btn => btn.classList.toggle('active', btn.dataset.view === target));
+  const moreBtn = $('#moreBtn');
+  if (moreBtn) moreBtn.classList.toggle('active', target === 'more');
 
-  if (view === 'today') refreshTodayUI();
-  if (view === 'progress') renderProgress();
-  if (view === 'data') renderAreas();
-  if (view === 'settings') syncSettingsUI();
+  if (target === 'more') {
+    showMoreTab(moreTab || state.moreTab || 'progress');
+  } else if (target === 'today' || target === 'labor' || target === 'machine' || target === 'works') {
+    refreshTodayUI();
+  }
+  window.scrollTo({ top: 0, behavior: 'auto' });
+}
+
+function showMoreTab(tab) {
+  const t = (tab === 'progress' || tab === 'data' || tab === 'settings') ? tab : 'progress';
+  state.moreTab = t;
+  $$('.more-tab').forEach(btn => btn.classList.toggle('active', btn.dataset.moreTab === t));
+  $$('.more-pane').forEach(p => { p.hidden = p.id !== 'view-' + t; });
+  if (t === 'progress') renderProgress();
+  if (t === 'data') renderAreas();
+  if (t === 'settings') { syncSettingsUI(); renderModelSettingsPanel(); }
   window.scrollTo({ top: 0, behavior: 'auto' });
 }
 
@@ -2586,7 +2644,7 @@ function bindEvents() {
   window.addEventListener('resize', fitReportEditor);
 
   // 人工输入（v1.2 版：主体/起重 × 中方/巴工/阿工 + 加班人数/时长）
-  $('#view-today').addEventListener('input', e => {
+  $('#view-labor').addEventListener('input', e => {
     if (!state.form) return;
     const inp = e.target.closest('[data-labor]');
     if (!inp) return;
@@ -2596,7 +2654,7 @@ function bindEvents() {
     updateLaborSummary();
     scheduleDraft();
   });
-  $('#view-today').addEventListener('click', e => {
+  $('#view-labor').addEventListener('click', e => {
     const btn = e.target.closest('[data-ot-all]');
     if (!btn || !state.form) return;
     const g = btn.dataset.otAll;
@@ -3301,18 +3359,9 @@ function countFormParts(parts) {
   return { mains, links, boltSets };
 }
 
-function renderTodayModelPanel() {
-  const wrap = $('#todayModelList');
-  const sum = $('#modelTodaySummary');
-  if (!wrap || !state.form) return;
-  const parts = state.form.parts || [];
-  const counts = countFormParts(parts);
-  if (sum) {
-    sum.textContent = parts.length
-      ? `今日模型选件：主件 ${counts.mains} 件 · 连接板/角钢 ${counts.links} 件 · 螺栓 ${fmtNum(counts.boltSets)} 套`
-      : '今日还没有模型选件；点「打开 3D 模型选件」在模型里点选主件。';
-  }
-  if (!parts.length) { wrap.innerHTML = ''; return; }
+function todayPartsDetailHTML() {
+  const parts = (state.form && state.form.parts) || [];
+  if (!parts.length) return '<div class="empty-tip">今天还没有模型选件</div>';
   const mains = parts.filter(p => String(p.via || p.id) === String(p.id));
   const children = new Map();
   const orphans = [];
@@ -3334,23 +3383,36 @@ function renderTodayModelPanel() {
     const ch = children.get(String(m.id)) || [];
     const title = `${esc(m.mark ? m.mark + ' · ' : '')}${esc(m.spec || partKindLabel(m.kind))}${m.len ? ' · 长 ' + fmtNum(m.len) : ''}`;
     html += `<div class="today-model-item">
-      <div class="tmi-head">
-        <div class="tmi-title">${title}</div>
-        <div class="tmi-btns">${undoBtn(m.id)}</div>
-      </div>
+      <div class="tmi-head"><div class="tmi-title">${title}</div><div class="tmi-btns">${undoBtn(m.id)}</div></div>
       <div class="tmi-sub">${ch.length ? '配套：' + partsText(ch) : '无配套连接件'}</div>
     </div>`;
   }
   for (const o of orphans) {
     html += `<div class="today-model-item">
-      <div class="tmi-head">
-        <div class="tmi-title">${esc(o.mark ? o.mark + ' · ' : '')}${esc(o.spec || partKindLabel(o.kind))}</div>
-        <div class="tmi-btns">${undoBtn(o.id)}</div>
-      </div>
+      <div class="tmi-head"><div class="tmi-title">${esc(o.mark ? o.mark + ' · ' : '')}${esc(o.spec || partKindLabel(o.kind))}</div><div class="tmi-btns">${undoBtn(o.id)}</div></div>
       <div class="tmi-sub">${o.kind === 'bolt' ? `螺栓 ×${fmtNum(o.qty)} 套` : '连接件'}</div>
     </div>`;
   }
-  wrap.innerHTML = html;
+  return html;
+}
+
+function renderTodayModelPanel() {
+  const wrap = $('#todayModelList');
+  const sum = $('#modelTodaySummary');
+  const countEl = $('#todayPartsCount');
+  if (!wrap || !state.form) return;
+  const parts = state.form.parts || [];
+  const counts = countFormParts(parts);
+  if (sum) {
+    sum.textContent = parts.length
+      ? `今日模型选件：主件 ${counts.mains} 件 · 连接板/角钢 ${counts.links} 件 · 螺栓 ${fmtNum(counts.boltSets)} 套`
+      : '今日还没有模型选件；点「打开 3D 模型选件」在模型里点选主件。';
+  }
+  const mains = parts.filter(p => String(p.via || p.id) === String(p.id));
+  if (countEl) countEl.textContent = `${mains.length} 件`;
+  if (!parts.length) { wrap.innerHTML = '<div class="empty-tip">今天还没有模型选件</div>'; return; }
+  if (!mains.length) { wrap.innerHTML = `<div class="tmi-compact">今日连接件/螺栓 ${parts.length} 件（无主件）</div>`; return; }
+  wrap.innerHTML = `<div class="tmi-compact">${mains.map(m => esc(m.mark || m.spec || partKindLabel(m.kind))).join('、')}</div>`;
 }
 
 function removePartsFromForm(idSet) {
@@ -3467,7 +3529,10 @@ const mv = {
   toastSnapshot: null,
   filterRest: false,
   selectionBox: null,
-  legendMode: ''
+  legendMode: '',
+  batchMode: false,
+  batchIds: new Set(),
+  detailPartId: null
 };
 let modelPromptAction = null;
 let modelIndexAreas = [];
@@ -3832,7 +3897,7 @@ function applyModelColors() {
   for (let i = 0; i < mv.parts.length; i++) {
     const p = mv.parts[i];
     const id = String(p.id);
-    let col = mv.green.has(id) ? (mv.filterRest ? [0.78, 0.82, 0.86] : GREEN) : ((mv.todayIds.has(id) || mv.selectedId === id) ? YELLOW : BLUE);
+    let col = mv.green.has(id) ? (mv.filterRest ? [0.78, 0.82, 0.86] : GREEN) : ((mv.todayIds.has(id) || mv.selectedId === id || (mv.batchMode && mv.batchIds.has(id))) ? YELLOW : BLUE);
     if (flashSet && flashSet.has(id) && mv.flashOn) col = FLASH;
     const v0 = Math.max(0, Number(p.vstart) || 0);
     const vn = Math.max(0, Number(p.vcount) || 0);
@@ -4116,8 +4181,24 @@ function selectModelPart(partId) {
 
 function selectPartByTap(clientX, clientY) {
   const hit = pickModelHit(clientX, clientY);
-  if (!hit || !hit.part) { hideModelPickHint(); selectModelPart(null); return; }
+  if (!hit || !hit.part) {
+    if (mv.batchMode) return;
+    hideModelPickHint(); selectModelPart(null); return;
+  }
   let part = hit.part;
+  if (mv.batchMode) {
+    let target = null;
+    if (part.selectable) target = part;
+    else {
+      const owners = ownerMainsForConnector(part.id)
+        .map(mid => mv.partsById.get(String(mid))).filter(Boolean)
+        .sort((a, b) => pointToBboxDist2(hit.point, a.bbox) - pointToBboxDist2(hit.point, b.bbox));
+      target = owners[0] || null;
+    }
+    if (target) toggleBatchPart(String(target.id));
+    else showModelPickHint('批量模式：点主件选择，点连接件会选中它的主件');
+    return;
+  }
   if (part.selectable) { hideModelPickHint(); selectModelPart(String(part.id)); return; }
   const owners = ownerMainsForConnector(part.id)
     .map(mid => mv.partsById.get(String(mid)))
@@ -4256,9 +4337,12 @@ function updateModelCard() {
   else if (!part.selectable) metaBits.push('连接件/螺栓随主件加入');
   else metaBits.push('未装');
   if (meta) meta.textContent = metaBits.join(' · ');
-  if (orient) orient.textContent = part.orientText || '';
+  if (orient) { orient.hidden = true; orient.textContent = ''; }
+  const cardPartsEl = $('#modelCardParts');
+  if (cardPartsEl) { cardPartsEl.hidden = true; cardPartsEl.innerHTML = ''; }
   updateModelDirectionArrow(part);
-  renderModelCardParts(part);
+  const detailBtn = $('#modelCardDetail');
+  if (detailBtn) detailBtn.hidden = false;
   const locateBtn = $('#modelCardLocate');
   if (locateBtn) locateBtn.hidden = !part.selectable;
   if (btn && undo) {
@@ -4464,6 +4548,8 @@ function closeModelView() {
   if (leakPanel) leakPanel.hidden = true;
   hideModelDialog();
   hideModelToast();
+  closePartDetail();
+  if (mv.batchMode) setBatchMode(false, true);
   refreshTodayUI();
 }
 
@@ -4881,7 +4967,7 @@ async function clearModelCaches() {
 function preloadModelIndex() {
   fetchModelIndex(false).then(() => {
     updateModelUpdateBanner();
-    if (state.view === 'settings') renderModelSettingsPanel();
+    if (state.view === 'more' && state.moreTab === 'settings') renderModelSettingsPanel();
   }).catch(() => {});
 }
 
@@ -5457,12 +5543,405 @@ async function preloadAllModels() {
   }
 }
 
+
+/* ================= v1.9 信息架构改版 ================= */
+
+function normalizeManualIssues(list) {
+  const out = [];
+  for (const m of Array.isArray(list) ? list : []) {
+    if (!m) continue;
+    if (typeof m === 'string') {
+      const text = m.trim();
+      if (text) out.push({ text, area: '', toPlan: false });
+      continue;
+    }
+    const text = String(m.text || '').trim();
+    if (!text) continue;
+    out.push({ text, area: String(m.area || '').trim(), toPlan: !!m.toPlan });
+  }
+  return out;
+}
+
+function updateDateLabels() {
+  if (!state.form) return;
+  const d = fmtDateDot(state.form.date);
+  const a = $('#laborDateLabel'); if (a) a.textContent = d;
+  const b = $('#machineDateLabel'); if (b) b.textContent = d;
+  const c = $('#worksDateLabel'); if (c) c.textContent = d;
+  const hint = $('#todayHint');
+  if (hint) hint.textContent = state.form.date === isoDate() ? '今天' : (state.form.date < isoDate() ? '历史日期' : '未来日期');
+}
+
+function shiftDate(delta) {
+  if (!state.form) return;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(state.form.date);
+  if (!m) return;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  d.setDate(d.getDate() + Number(delta || 0));
+  const next = isoDate(d);
+  clearTimeout(draftTimer);
+  savingDraftNow();
+  loadToday(next);
+}
+
+function updatePlanStripCount() {
+  const pc = $('#planStripCount');
+  if (!pc || !state.form) return;
+  const txt = planTextForReport({ plan: state.form.plan, tasks: state.form.tasks, manualIssues: state.form.manualIssues });
+  const n = txt && txt !== '暂无。' ? txt.split('\n').filter(Boolean).length : 0;
+  pc.textContent = `${n} 条`;
+}
+
+function openSheet(id) {
+  const el = $('#' + id);
+  if (el) el.hidden = false;
+}
+function closeSheet(id) {
+  const el = $('#' + id);
+  if (el) el.hidden = true;
+}
+
+function addManualIssue() {
+  if (!state.form) return;
+  const areaEl = $('#manualIssueArea');
+  const textEl = $('#manualIssueText');
+  const planEl = $('#manualIssueToPlan');
+  const text = String((textEl && textEl.value) || '').trim();
+  if (!text) { toast('请填写问题内容'); return; }
+  if (!Array.isArray(state.form.manualIssues)) state.form.manualIssues = [];
+  state.form.manualIssues.push({ text, area: String((areaEl && areaEl.value) || '').trim(), toPlan: !!(planEl && planEl.checked) });
+  if (textEl) textEl.value = '';
+  renderIssues();
+  scheduleDraft();
+  toast('已添加问题');
+}
+
+/* ---- 3D 选件：批量 / 一键清空 / 详情 ---- */
+
+function updateBatchBar() {
+  const bar = $('#batchBar');
+  if (!bar) return;
+  bar.hidden = !mv.batchMode;
+  const cnt = $('#batchCount');
+  if (cnt) cnt.textContent = `已选 ${mv.batchIds.size} 件主件`;
+  const addBtn = $('#batchAddBtn');
+  if (addBtn) { addBtn.disabled = mv.batchIds.size === 0; addBtn.textContent = mv.batchIds.size ? `加入今日（${mv.batchIds.size}）` : '加入今日'; }
+  const bbtn = $('#modelBatchBtn');
+  if (bbtn) { bbtn.classList.toggle('primary', mv.batchMode); bbtn.textContent = mv.batchMode ? '退出批量' : '批量'; }
+  if (mv.batchMode) showModelPickHint('批量模式：点主件加入/移出待加入列表，点「加入今日」一次提交');
+  else hideModelPickHint();
+}
+
+function setBatchMode(on, silent) {
+  mv.batchMode = !!on;
+  if (!mv.batchMode) mv.batchIds = new Set();
+  if (mv.batchMode) { closeLegendPanel(); hideModelPickHint(); }
+  applyModelColors();
+  renderModel();
+  updateBatchBar();
+  if (!silent && mv.batchMode) updateModelCard();
+}
+
+function toggleBatchPart(id) {
+  if (!mv.batchMode) return;
+  const key = String(id);
+  const p = mv.partsById.get(key);
+  if (!p || !p.selectable) return;
+  if (mv.batchIds.has(key)) mv.batchIds.delete(key);
+  else {
+    if (mv.green.has(key)) { toast('该件已安装，不能重复加入'); return; }
+    if (mv.todayIds.has(key)) { toast('该件今天已经加入过了'); return; }
+    mv.batchIds.add(key);
+  }
+  applyModelColors();
+  renderModel();
+  updateBatchBar();
+}
+
+function batchAddSelected() {
+  if (!state.form || !mv.batchMode) return;
+  const ids = [...mv.batchIds];
+  if (!ids.length) { toast('请先点选主件'); return; }
+  const snapshot = takeSelectionSnapshot();
+  let added = 0;
+  for (const id of ids) {
+    const p = mv.partsById.get(String(id));
+    if (!p || !p.selectable) continue;
+    if (mv.green.has(String(id))) continue;
+    const ok = addPartEntry({
+      id: p.id, mark: p.mark, kind: p.kind, spec: p.spec,
+      qty: 1, length: p.length || 0, mainId: p.id
+    }, String(p.id));
+    if (ok) added += 1;
+  }
+  mv.batchMode = false;
+  mv.batchIds = new Set();
+  applyModelColors();
+  renderModel();
+  updateBatchBar();
+  refreshTodayUI();
+  syncModelSelectionState();
+  if (!added) { toast('这些主件今天已经加入过了'); return; }
+  state.lastOp = { type: 'modelAdd', snapshot, text: `已加入今日：${added} 件主件` };
+  showModelToast(state.lastOp.text);
+  scheduleDraft();
+  toast(`已加入今日：${added} 件主件`);
+}
+
+function clearTodayModelParts() {
+  if (!state.form) return;
+  const parts = state.form.parts || [];
+  if (!parts.length) { toast('今天还没有模型选件'); return; }
+  const mains = parts.filter(p => String(p.via || p.id) === String(p.id)).length;
+  if (!confirm(`清空今日已选的 ${mains} 件主件（共 ${parts.length} 个模型选件）？\n对应的今日工程量编号也会一起移除，可用底部「撤销」恢复。`)) return;
+  const snapshot = takeSelectionSnapshot();
+  const removed = parts.slice();
+  state.form.parts = [];
+  for (const p of removed) removeCodeForPart(p);
+  state.form.ignored = [];
+  refreshTodayUI();
+  syncModelSelectionState();
+  state.lastOp = { type: 'modelAdd', snapshot, text: `已清空今日选件：${mains} 件主件 / ${parts.length} 个构件` };
+  showModelToast(state.lastOp.text);
+  scheduleDraft();
+  toast('已清空今日选件，可点底部「撤销」恢复');
+}
+
+function closePartDetail() {
+  const sheet = $('#detailSheet');
+  if (sheet) sheet.hidden = true;
+  mv.detailPartId = null;
+}
+
+function detailConnectorsHTML(part) {
+  if (!part.selectable) return '';
+  const groups = modelCardConnectorGroups(part);
+  if (!groups.length) return '<div class="hint">该主件没有配套连接件/螺栓。</div>';
+  return '<div class="detail-parts">' + groups.map(g => {
+    let green = 0, today = 0;
+    for (const id of g.ids) { if (mv.green.has(String(id))) green += 1; else if (mv.todayIds.has(String(id))) today += 1; }
+    const rest = g.ids.length - green - today;
+    const status = rest > 0 ? '未装' : (today > 0 ? '今日已选' : '已装');
+    return `<button type="button" class="mcp-row" data-detail-conn="${esc(g.key)}">
+      <span class="mcp-name">${esc(leakItemLabel({ kind: g.kind, spec: g.spec, mark: g.mark, qty: g.qty }))}</span>
+      <span class="mcp-tag">${status}</span>
+    </button>`;
+  }).join('') + '</div>';
+}
+
+function openPartDetail(partId) {
+  const sheet = $('#detailSheet');
+  const body = $('#detailBody');
+  const actions = $('#detailActions');
+  if (!sheet || !body) return;
+  const part = partId ? mv.partsById.get(String(partId)) : null;
+  if (!part) return;
+  if (mv.batchMode) setBatchMode(false, true);
+  mv.detailPartId = String(part.id);
+  const id = String(part.id);
+  const greenDate = mv.green.get(id);
+  const isToday = mv.todayIds.has(id);
+  const statusText = greenDate ? `已装（${fmtDateDot(greenDate)}）` : (isToday ? '今日已选' : (part.selectable ? '未装' : '连接件/螺栓（随主件加入）'));
+  let html = `<div class="db-row"><span class="db-label">编号</span><b>${esc(part.mark || '—')}</b></div>` +
+    `<div class="db-row"><span class="db-label">规格</span><span>${esc(part.spec || '—')}</span></div>` +
+    `<div class="db-row"><span class="db-label">长度</span><span>${part.length ? fmtNum(part.length) + ' mm' : '—'}</span></div>` +
+    `<div class="db-row"><span class="db-label">类型</span><span>${esc(partKindLabel(part.kind))}</span></div>` +
+    (part.axis ? `<div class="db-row"><span class="db-label">轴线</span><span>${esc(part.axis)}</span></div>` : '') +
+    (part.elevation ? `<div class="db-row"><span class="db-label">标高</span><span>${esc(part.elevation)}</span></div>` : '') +
+    `<div class="db-row"><span class="db-label">状态</span><span>${esc(statusText)}</span></div>` +
+    (part.orientText ? `<div class="db-row"><span class="db-label">安装位置</span><span>${esc(part.orientText)}</span></div>` : '');
+  if (part.selectable) {
+    const gs = modelCardConnectorGroups(part);
+    const connText = gs.length ? gs.map(g => leakItemLabel({ kind: g.kind, spec: g.spec, mark: g.mark, qty: g.qty })).join('、') : '无';
+    html += `<div class="db-row"><span class="db-label">配套连接件</span><span>${esc(connText)}</span></div>`;
+    html += detailConnectorsHTML(part);
+  }
+  body.innerHTML = html;
+  let act = `<button type="button" class="btn small" data-detail-locate="${esc(id)}">定位</button>`;
+  if (part.selectable) {
+    if (greenDate) act += `<button type="button" class="btn small danger ghost" data-detail-undo-installed="${esc(id)}">撤销已装</button>`;
+    else if (isToday) act += `<button type="button" class="btn small" disabled>已加入今日</button>`;
+    else act += `<button type="button" class="btn small primary" data-detail-add="${esc(id)}">加入今日</button>`;
+  }
+  if (actions) actions.innerHTML = act;
+  sheet.hidden = false;
+}
+
+let numSheetTarget = null;
+function openNumSheetFor(inp) {
+  if (!inp || inp.disabled || inp.readOnly) return;
+  if (inp.closest('#numSheet')) return;
+  const sheet = $('#numSheet');
+  const input = $('#numSheetInput');
+  if (!sheet || !input) return;
+  numSheetTarget = inp;
+  const title = $('#numSheetTitle');
+  let label = '';
+  const field = inp.closest('.num-field');
+  if (field) { const lab = field.querySelector('.num-label'); if (lab) label = lab.textContent.trim(); }
+  if (!label && inp.placeholder) label = inp.placeholder;
+  if (!label) label = String(inp.getAttribute('aria-label') || '') || '输入数字';
+  if (title) title.textContent = label;
+  input.step = inp.step || '1';
+  input.min = inp.min || '0';
+  input.value = inp.value || '';
+  sheet.hidden = false;
+  try { input.focus(); input.select(); } catch (e) {}
+}
+function closeNumSheet() {
+  const sheet = $('#numSheet');
+  if (sheet) sheet.hidden = true;
+  numSheetTarget = null;
+}
+function applyNumSheet() {
+  const input = $('#numSheetInput');
+  if (!numSheetTarget || !input) { closeNumSheet(); return; }
+  const target = numSheetTarget;
+  let v = num(input.value);
+  if (!isFinite(v) || v < 0) v = 0;
+  target.value = String(v);
+  target.dispatchEvent(new Event('input', { bubbles: true }));
+  target.dispatchEvent(new Event('change', { bubbles: true }));
+  closeNumSheet();
+}
+
+function bindV19Events() {
+  const moreBtn = $('#moreBtn');
+  if (moreBtn) moreBtn.addEventListener('click', () => showView('more'));
+  const moreClose = $('#moreCloseBtn');
+  if (moreClose) moreClose.addEventListener('click', () => showView('today'));
+  $$('.more-tab').forEach(btn => btn.addEventListener('click', () => showMoreTab(btn.dataset.moreTab)));
+
+  const prev = $('#prevDayBtn'); if (prev) prev.addEventListener('click', () => shiftDate(-1));
+  const next = $('#nextDayBtn'); if (next) next.addEventListener('click', () => shiftDate(1));
+  const todayBtn = $('#todayBtn'); if (todayBtn) todayBtn.addEventListener('click', () => { savingDraftNow(); loadToday(isoDate()); showMoreTabIfNeededForToday(); });
+
+  const issueStrip = $('#issueStrip'); if (issueStrip) issueStrip.addEventListener('click', () => openSheet('issueSheet'));
+  const planStrip = $('#planStrip'); if (planStrip) planStrip.addEventListener('click', () => openSheet('planSheet'));
+  $$('[data-close-sheet]').forEach(btn => btn.addEventListener('click', () => closeSheet(btn.dataset.closeSheet)));
+  $$('.sheet-mask').forEach(mask => mask.addEventListener('click', e => { if (e.target === mask) mask.hidden = true; }));
+
+  const addIssue = $('#addManualIssueBtn'); if (addIssue) addIssue.addEventListener('click', addManualIssue);
+  const manualList = $('#manualIssueList');
+  if (manualList) manualList.addEventListener('click', e => {
+    const del = e.target.closest('[data-del-manual-issue]');
+    if (!del || !state.form) return;
+    state.form.manualIssues = normalizeManualIssues(state.form.manualIssues);
+    state.form.manualIssues.splice(Number(del.dataset.delManualIssue), 1);
+    renderIssues(); scheduleDraft();
+  });
+  const planLine = $('#planAddLineBtn');
+  if (planLine) planLine.addEventListener('click', () => {
+    if (!state.form) return;
+    const inp = $('#planLineInput');
+    const text = String((inp && inp.value) || '').trim();
+    if (!text) { toast('请输入明日安排内容'); return; }
+    state.form.plan = String(state.form.plan || '').trim();
+    state.form.plan = state.form.plan ? state.form.plan + '\n' + text : text;
+    const ta = $('#planInput'); if (ta) ta.value = state.form.plan;
+    if (inp) inp.value = '';
+    updatePlanStripCount();
+    scheduleDraft();
+  });
+
+  const detailBtn = $('#todayPartsDetailBtn');
+  if (detailBtn) detailBtn.addEventListener('click', () => {
+    const sheet = $('#detailSheet'), body = $('#detailBody'), actions = $('#detailActions');
+    if (!sheet || !body) return;
+    mv.detailPartId = '';
+    body.innerHTML = todayPartsDetailHTML();
+    if (actions) actions.innerHTML = '';
+    sheet.hidden = false;
+  });
+  const detailBodyEl = $('#detailBody');
+  if (detailBodyEl) detailBodyEl.addEventListener('click', e => {
+    const btn = e.target.closest('[data-undo-part]');
+    if (!btn) return;
+    undoTodayPart(btn.dataset.undoPart || '');
+    const body = $('#detailBody');
+    const sheet = $('#detailSheet');
+    if (body && sheet && !sheet.hidden && !mv.detailPartId) body.innerHTML = todayPartsDetailHTML();
+  });
+  const clearToday = $('#clearTodayPartsBtn');
+  if (clearToday) clearToday.addEventListener('click', clearTodayModelParts);
+
+  const batchBtn = $('#modelBatchBtn');
+  if (batchBtn) batchBtn.addEventListener('click', () => setBatchMode(!mv.batchMode));
+  const batchAdd = $('#batchAddBtn'); if (batchAdd) batchAdd.addEventListener('click', batchAddSelected);
+  const batchCancel = $('#batchCancelBtn'); if (batchCancel) batchCancel.addEventListener('click', () => setBatchMode(false));
+  const modelClear = $('#modelClearBtn'); if (modelClear) modelClear.addEventListener('click', clearTodayModelParts);
+  const cardDetail = $('#modelCardDetail');
+  if (cardDetail) cardDetail.addEventListener('click', () => { if (mv.selectedId) openPartDetail(mv.selectedId); });
+  const detailSheet = $('#detailSheet');
+  if (detailSheet) detailSheet.addEventListener('click', e => {
+    if (e.target === detailSheet) { closePartDetail(); return; }
+    const loc = e.target.closest('[data-detail-locate]');
+    if (loc) {
+      const id = loc.dataset.detailLocate || mv.detailPartId;
+      if (mv.detailPartId) closePartDetail();
+      if (id) { selectModelPart(id); focusModelPart(id); }
+      return;
+    }
+    const conn = e.target.closest('[data-detail-conn]');
+    if (conn && mv.detailPartId) {
+      const part = mv.partsById.get(String(mv.detailPartId));
+      const groups = part ? modelCardConnectorGroups(part) : [];
+      const g = groups.find(x => String(x.key) === conn.dataset.detailConn);
+      if (g) { closePartDetail(); locateModelConnectorGroup(g.ids, g.key); }
+      return;
+    }
+    const add = e.target.closest('[data-detail-add]');
+    if (add) {
+      const p = mv.partsById.get(String(add.dataset.detailAdd));
+      if (p) { addModelMainWithCheck(p); if (mv.detailPartId) openPartDetail(p.id); }
+      return;
+    }
+    const undo = e.target.closest('[data-detail-undo-installed]');
+    if (undo) {
+      if (undoInstalledPart(undo.dataset.detailUndoInstalled || '')) {
+        if (mv.detailPartId) openPartDetail(mv.detailPartId);
+      }
+    }
+  });
+
+  document.addEventListener('click', e => {
+    const inp = e.target.closest && e.target.closest('input[type="number"]');
+    if (!inp) return;
+    if (inp.closest('#numSheet') || inp.closest('.model-page')) return;
+    if (inp === numSheetTarget) return;
+    if (inp.offsetParent === null) return;
+    e.preventDefault();
+    openNumSheetFor(inp);
+  });
+  document.addEventListener('wheel', e => {
+    const inp = e.target.closest && e.target.closest('input[type="number"]');
+    if (!inp || inp.closest('#numSheet') || inp.closest('.model-page') || inp.offsetParent === null) return;
+    e.preventDefault();
+    const stepVal = Math.abs(parseFloat(inp.step || '1')) || 1;
+    let v = parseFloat(inp.value); if (!isFinite(v)) v = 0;
+    v = Math.max(0, Math.round((v + (e.deltaY < 0 ? stepVal : -stepVal)) * 1000) / 1000);
+    inp.value = String(v);
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+  }, { passive: false });
+  const numOk = $('#numSheetOk'); if (numOk) numOk.addEventListener('click', applyNumSheet);
+  const numCancel = $('#numSheetCancel'); if (numCancel) numCancel.addEventListener('click', closeNumSheet);
+  const numInput = $('#numSheetInput');
+  if (numInput) numInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); applyNumSheet(); } });
+}
+
+function showMoreTabIfNeededForToday() {
+  if (state.view === 'more') showView('today');
+}
+
+
 /* ================= 启动 ================= */
 
 function init() {
   bindEvents();
   bindModelEvents();
   bindV18Events();
+  bindV19Events();
   initKeyboardGuard();
   applyDisplayPrefs();
   syncSettingsUI();
