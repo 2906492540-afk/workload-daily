@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.10.1';
+const APP_VERSION = 'v1.11.0';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -4050,6 +4050,10 @@ function resetModelViewer() {
   mv.miss = null; mv.toastSnapshot = null;
   mv.cardConnFocus = ''; mv.lastCardId = ''; mv.dirArrow = null;
   mv.selectionBox = null; mv.filterRest = false; mv.legendMode = '';
+  mv.seqPick = false; mv.seqGroupKey = ''; mv.seqHighlightIds = null;
+  mv.seqGroups = null; mv.seqGroupByKey = null; mv.seqPartGroup = null; mv.seqTab = 'frame';
+  hideModelPickHint();
+  updateGroupBar();
   clearFlashMarkers();
   mv.markerTex = null;
   updateModelFilterChips();
@@ -4123,12 +4127,13 @@ function setModelView(name) {
 function applyModelColors() {
   if (!mv.mesh || !mv.colors) return;
   const c = mv.colors;
-  const BLUE = [0.49, 0.6, 0.71], YELLOW = [0.94, 0.71, 0.16], GREEN = [0.25, 0.71, 0.42], FLASH = [1, 0.22, 0.05];
+  const BLUE = [0.49, 0.6, 0.71], YELLOW = [0.94, 0.71, 0.16], GREEN = [0.25, 0.71, 0.42], FLASH = [1, 0.22, 0.05], GROUP_HI = [0.62, 0.35, 0.9];
   const flashSet = (mv.flashIds && mv.flashIds.size) ? mv.flashIds : (mv.flashId ? new Set([mv.flashId]) : null);
   for (let i = 0; i < mv.parts.length; i++) {
     const p = mv.parts[i];
     const id = String(p.id);
     let col = mv.green.has(id) ? (mv.filterRest ? [0.78, 0.82, 0.86] : GREEN) : ((mv.todayIds.has(id) || mv.selectedId === id || (mv.batchMode && mv.batchIds.has(id))) ? YELLOW : BLUE);
+    if (mv.seqHighlightIds && mv.seqHighlightIds.has(id)) col = GROUP_HI;
     if (flashSet && flashSet.has(id) && mv.flashOn) col = FLASH;
     const v0 = Math.max(0, Number(p.vstart) || 0);
     const vn = Math.max(0, Number(p.vcount) || 0);
@@ -4405,6 +4410,7 @@ function hideModelPickHint() {
 }
 
 function selectModelPart(partId) {
+  if (mv.seqPick || mv.seqGroupKey || mv.seqHighlightIds) clearSeqState();
   mv.selectedId = partId ? String(partId) : null;
   const selP = mv.selectedId ? mv.partsById.get(String(mv.selectedId)) : null;
   if (selP && selP.selectable) pushModelRecent(selP.id);
@@ -4417,10 +4423,16 @@ function selectModelPart(partId) {
 function selectPartByTap(clientX, clientY) {
   const hit = pickModelHit(clientX, clientY);
   if (!hit || !hit.part) {
-    if (mv.batchMode) return;
+    if (mv.batchMode || mv.seqPick) return;
     hideModelPickHint(); selectModelPart(null); return;
   }
   let part = hit.part;
+  if (mv.seqPick) {
+    const target = seqGroupForHit(part, hit);
+    if (target) selectSeqGroup(target.key, { focus: true });
+    else showSeqPickHint('这个构件暂时没有归入分组');
+    return;
+  }
   if (mv.batchMode) {
     let target = null;
     if (part.selectable) target = part;
@@ -4566,6 +4578,7 @@ function updateModelLegend() {
 function updateModelCard() {
   const card = $('#modelCard');
   if (!card) return;
+  if (mv.seqPick || mv.seqGroupKey) { card.hidden = true; clearModelDirectionArrow(); mv.lastCardId = ''; return; }
   const part = mv.selectedId ? mv.partsById.get(String(mv.selectedId)) : null;
   if (!part) { card.hidden = true; clearModelDirectionArrow(); mv.lastCardId = ''; return; }
   if (mv.leak && mv.leak.open && !mv.leak.collapsed) { card.hidden = true; clearModelDirectionArrow(); return; }
@@ -4657,6 +4670,12 @@ function syncModelSelectionState() {
     }
   }
   if (mv.selectedId && !mv.partsById.has(String(mv.selectedId))) mv.selectedId = null;
+  if (mv.seqGroupKey) {
+    ensureSeqGroups();
+    const sg = mv.seqGroupByKey.get(mv.seqGroupKey);
+    if (sg) mv.seqHighlightIds = seqHighlightSet(sg);
+    else { mv.seqGroupKey = ''; mv.seqHighlightIds = null; }
+  }
   rebuildModelFilter();
   updateModelSelectionBox();
   applyModelColors();
@@ -4666,6 +4685,7 @@ function syncModelSelectionState() {
   refreshLegendPanel();
   renderModelTodayRow();
   updateModelDateLabel();
+  updateGroupBar();
 }
 
 async function loadModelForView() {
@@ -4762,6 +4782,8 @@ async function loadModelFromCacheAndRender(areaId, version, manifest) {
     }
   }
   mv.connectorMains = connectorMains;
+  mv.seqPick = false; mv.seqGroupKey = ''; mv.seqHighlightIds = null;
+  mv.seqGroups = null; mv.seqGroupByKey = null; mv.seqPartGroup = null; mv.seqTab = 'frame';
   mv.mesh = mesh;
   mv.colors = colors;
   const faceCount = Math.floor(glb.indices.length / 3);
@@ -4814,6 +4836,7 @@ async function openModelView() {
   clearModelDirectionArrow();
   hideModelDialog();
   closeLegendPanel();
+  clearSeqState();
   if (!mv.loaded) {
     await loadModelForView();
   } else {
@@ -4830,6 +4853,7 @@ function closeModelView() {
   mv.open = false;
   stopModelFlash();
   closeLegendPanel();
+  clearSeqState();
   const srClose = $('#modelSearchResults'); if (srClose) srClose.hidden = true;
   mv.leak = null;
   const leakPanel = $('#leakPanel');
@@ -5059,6 +5083,7 @@ function openModelLeakPanel() {
     toast(mains ? '没有可补的小件（连接件要它连接的主件都已安装才算漏）' : '今天还没有加入主件，先点选主件加入今日');
     return;
   }
+  if (mv.seqPick || mv.seqGroupKey) exitSeqMode();
   closeLegendPanel();
   mv.leak = { open: true, collapsed: false, items, checked: new Set() };
   renderLeakPanel();
@@ -5602,6 +5627,7 @@ function legendDotColor(mode) {
 
 function openLegendPanel(mode) {
   if (!mv.loaded) return;
+  if (mv.seqPick || mv.seqGroupKey) exitSeqMode();
   if (mv.legendMode === mode) { closeLegendPanel(); return; }
   if (mv.leak && mv.leak.open) closeModelLeakPanel();
   mv.legendMode = mode;
@@ -5933,14 +5959,57 @@ function addManualIssue() {
   toast('已添加问题');
 }
 
-/* ---- 3D 选件：按轴线批量（v1.10） ---- */
+/* ---- 3D 选件：施工顺序分组（按榀 / 连系梁 / 层片，v1.11） ---- */
 
-function axisGroupKey(part) {
-  const m = String((part && part.axis) || '').match(/(\d+)\s*轴/);
-  return m ? (m[1] + '轴') : '其他';
+function seqBboxCenter(b) { return [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2]; }
+function seqBoxesTouch(a, b, tol) {
+  const t = tol == null ? 80 : tol;
+  return a[0] <= b[3] + t && b[0] <= a[3] + t && a[1] <= b[4] + t && b[1] <= a[4] + t && a[2] <= b[5] + t && b[2] <= a[5] + t;
 }
-
-function axisConnectorEntriesOfMain(main) {
+function seqAxisNum(part) {
+  const m = String((part && part.axis) || '').match(/(\d+)\s*轴/);
+  return m ? parseInt(m[1], 10) : null;
+}
+function seqOrientGridNums(part) {
+  const m = String((part && part.orientText) || '').match(/\d+\s*轴/g);
+  return m ? m.map(s => parseInt(s, 10)) : [];
+}
+function seqIsXBeam(p) {
+  const d = (p && p.dir) || [0, 0, 0];
+  return p.kind === 'beam' && Math.abs(d[0]) >= Math.abs(d[1]) && Math.abs(d[0]) >= Math.abs(d[2]);
+}
+function seqLayerOf(p) { return Math.round(Number(p.elevation) || 0); }
+function seqPad(n) { return String(n).padStart(2, '0'); }
+function seqBayOf(y, grids, gridY) {
+  const gy = g => (gridY && typeof gridY.get === 'function') ? gridY.get(g) : (gridY ? gridY[g] : undefined);
+  if (!grids.length) return [0, 0];
+  if (grids.length === 1) return [grids[0], grids[0]];
+  if (y <= gy(grids[0])) return [grids[0], grids[1]];
+  const last = grids[grids.length - 1];
+  if (y >= gy(last)) return [grids[grids.length - 2], last];
+  for (let i = 0; i < grids.length - 1; i++) {
+    const ga = grids[i], gb = grids[i + 1];
+    if (y >= gy(ga) && y <= gy(gb)) return [ga, gb];
+  }
+  return [grids[0], grids[1]];
+}
+function seqGridY(mains) {
+  const acc = new Map();
+  for (const p of mains) {
+    if (p.kind !== 'column' || !Array.isArray(p.bbox) || p.bbox.length !== 6) continue;
+    const g = seqAxisNum(p);
+    if (g == null) continue;
+    if (!acc.has(g)) acc.set(g, []);
+    acc.get(g).push(seqBboxCenter(p.bbox)[1]);
+  }
+  const gy = new Map();
+  for (const [g, arr] of acc) {
+    arr.sort((a, b) => a - b);
+    gy.set(g, arr[Math.floor(arr.length / 2)]);
+  }
+  return gy;
+}
+function seqConnectorEntriesOfMain(main) {
   const out = [];
   const seen = new Set();
   for (const c of linksForMain(mv, main.id, main.mark)) {
@@ -5951,77 +6020,300 @@ function axisConnectorEntriesOfMain(main) {
   }
   return out;
 }
-
-function axisGroupList() {
-  const map = new Map();
-  for (const p of mv.parts || []) {
-    if (!p.selectable) continue;
-    const key = axisGroupKey(p);
-    let g = map.get(key);
-    if (!g) { g = { key, mains: [], connIds: [], num: key === '其他' ? 1e9 : (parseInt(key, 10) || 0) }; map.set(key, g); }
-    g.mains.push(p);
+function seqConnIdsOfMains(mains) {
+  const out = [];
+  const seen = new Set();
+  for (const main of mains) for (const e of seqConnectorEntriesOfMain(main)) {
+    if (seen.has(e.cid)) continue;
+    seen.add(e.cid);
+    out.push(e.cid);
   }
-  for (const g of map.values()) {
-    const conn = new Set();
-    for (const main of g.mains) for (const e of axisConnectorEntriesOfMain(main)) conn.add(e.cid);
-    g.connIds = [...conn];
-    let mRest = 0, mToday = 0, mGreen = 0, cRest = 0, cToday = 0, cGreen = 0;
-    for (const main of g.mains) {
-      const st = modelPartState(main.id);
-      if (st === 'green') mGreen++; else if (st === 'today') mToday++; else mRest++;
-    }
-    for (const cid of g.connIds) {
-      const st = modelPartState(cid);
-      if (st === 'green') cGreen++; else if (st === 'today') cToday++; else cRest++;
-    }
-    g.counts = { mains: g.mains.length, conns: g.connIds.length, rest: mRest + cRest, today: mToday + cToday, green: mGreen + cGreen };
-    const addSet = new Set(), installSet = new Set();
-    for (const main of g.mains) {
-      const mst = modelPartState(main.id);
-      if (mst === 'green') continue;
-      if (mst === 'rest') addSet.add('m:' + main.id);
-      installSet.add('m:' + main.id);
-      for (const e of axisConnectorEntriesOfMain(main)) {
-        const cst = modelPartState(e.cid);
-        if (cst === 'rest') addSet.add('c:' + e.cid);
-        if (cst !== 'green') installSet.add('c:' + e.cid);
-      }
-    }
-    g.addCount = addSet.size;
-    g.installCount = installSet.size;
+  return out;
+}
+function ensureSeqGroups() {
+  if (mv.seqGroups && mv.seqGroupByKey && mv.seqPartGroup) return mv.seqGroups;
+  const mains = (mv.parts || []).filter(p => p.selectable);
+  const gy = seqGridY(mains);
+  const grids = [...gy.keys()].sort((a, b) => gy.get(a) - gy.get(b));
+  const groups = [];
+  const used = new Set();
+  const xBeamByGrid = new Map();
+  for (const p of mains) {
+    if (!seqIsXBeam(p)) continue;
+    const nums = seqOrientGridNums(p);
+    const g = nums.length ? nums[0] : seqAxisNum(p);
+    if (g == null) continue;
+    if (!xBeamByGrid.has(g)) xBeamByGrid.set(g, []);
+    xBeamByGrid.get(g).push(p);
   }
-  return [...map.values()].sort((a, b) => a.num - b.num || String(a.key).localeCompare(String(b.key)));
+  for (const g of grids) {
+    const base = mains.filter(p => p.kind === 'column' && seqAxisNum(p) === g).concat(xBeamByGrid.get(g) || []);
+    if (!base.length) continue;
+    const par = base.map((_, i) => i);
+    const find = x => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+    const uni = (a, b) => { a = find(a); b = find(b); if (a !== b) par[b] = a; };
+    for (let i = 0; i < base.length; i++) for (let k = i + 1; k < base.length; k++) {
+      if (seqBoxesTouch(base[i].bbox, base[k].bbox, 80)) uni(i, k);
+    }
+    const comps = new Map();
+    for (let i = 0; i < base.length; i++) {
+      const r = find(i);
+      if (!comps.has(r)) comps.set(r, []);
+      comps.get(r).push(base[i]);
+    }
+    const pieces = [];
+    for (const comp of comps.values()) {
+      if (!comp.some(p => p.kind === 'column')) continue;
+      const x0 = Math.min(...comp.map(p => p.bbox[0]));
+      const x1 = Math.max(...comp.map(p => p.bbox[3]));
+      pieces.push({ x0, x1, parts: comp });
+    }
+    pieces.sort((a, b) => a.x0 - b.x0);
+    const merged = [];
+    for (const pc of pieces) {
+      const last = merged[merged.length - 1];
+      if (last && pc.x0 <= last.x1 + 250) { last.x1 = Math.max(last.x1, pc.x1); last.parts = last.parts.concat(pc.parts); }
+      else merged.push({ x0: pc.x0, x1: pc.x1, parts: pc.parts.slice() });
+    }
+    merged.forEach((pc, idx) => {
+      const name = `${seqPad(g)}轴榀` + (merged.length > 1 ? String(idx + 1) : '');
+      groups.push({ key: `frame:${g}:${idx + 1}`, type: 'frame', sort: g * 1000 + idx, name, mains: pc.parts.slice(), connIds: [] });
+      for (const p of pc.parts) used.add(p.id);
+    });
+  }
+  const s2 = new Map();
+  for (const p of mains) {
+    if (used.has(p.id) || p.kind !== 'beam') continue;
+    const d = p.dir || [0, 0, 0];
+    if (Math.abs(d[0]) >= Math.abs(d[1]) && Math.abs(d[0]) >= Math.abs(d[2])) continue;
+    if ((Number(p.length) || 0) < 4000) continue;
+    if (!Array.isArray(p.bbox) || p.bbox.length !== 6) continue;
+    const pair = seqBayOf(seqBboxCenter(p.bbox)[1], grids, gy).slice().sort((a, b) => a - b);
+    const lay = seqLayerOf(p);
+    const key = `${pair[0]}:${pair[1]}:${lay}`;
+    if (!s2.has(key)) s2.set(key, { pair, lay, mains: [] });
+    s2.get(key).mains.push(p);
+    used.add(p.id);
+  }
+  for (const { pair, lay, mains: arr } of s2.values()) {
+    groups.push({ key: `link:${pair[0]}:${pair[1]}:${lay}`, type: 'link', sort: pair[0] * 100000 + lay * 100 + pair[1], name: `${seqPad(pair[0])}–${seqPad(pair[1])}轴 EL${lay} 连系梁`, mains: arr, connIds: [] });
+  }
+  const s3 = new Map();
+  for (const p of mains) {
+    if (used.has(p.id)) continue;
+    if (!Array.isArray(p.bbox) || p.bbox.length !== 6) continue;
+    const pair = seqBayOf(seqBboxCenter(p.bbox)[1], grids, gy).slice().sort((a, b) => a - b);
+    const lay = seqLayerOf(p);
+    const key = `${pair[0]}:${pair[1]}:${lay}`;
+    if (!s3.has(key)) s3.set(key, { pair, lay, mains: [] });
+    s3.get(key).mains.push(p);
+    used.add(p.id);
+  }
+  for (const { pair, lay, mains: arr } of s3.values()) {
+    groups.push({ key: `layer:${pair[0]}:${pair[1]}:${lay}`, type: 'layer', sort: pair[0] * 100000 + lay * 100 + pair[1], name: `${seqPad(pair[0])}–${seqPad(pair[1])}轴 EL${lay} 层片`, mains: arr, connIds: [] });
+  }
+  const partGroup = new Map();
+  for (const g of groups) {
+    g.connIds = seqConnIdsOfMains(g.mains);
+    for (const m of g.mains) partGroup.set(String(m.id), g.key);
+    for (const cid of g.connIds) if (!partGroup.has(String(cid))) partGroup.set(String(cid), g.key);
+  }
+  groups.sort((a, b) => a.sort - b.sort);
+  mv.seqGroups = groups;
+  mv.seqGroupByKey = new Map(groups.map(g => [g.key, g]));
+  mv.seqPartGroup = partGroup;
+  return groups;
 }
 
-function renderAxisSheet() {
-  const list = $('#axisSheetList');
+function seqGroupStats(g) {
+  const st = { mains: g.mains.length, conns: g.connIds.length, rest: 0, today: 0, green: 0, addCount: 0, installCount: 0 };
+  const addSet = new Set(), installSet = new Set();
+  for (const m of g.mains) {
+    const s = modelPartState(m.id);
+    if (s === 'green') st.green++; else if (s === 'today') st.today++; else st.rest++;
+    if (s === 'rest') addSet.add('m:' + m.id);
+    if (s !== 'green') installSet.add('m:' + m.id);
+  }
+  for (const cid of g.connIds) {
+    const s = modelPartState(cid);
+    if (s === 'green') st.green++; else if (s === 'today') st.today++; else st.rest++;
+  }
+  for (const main of g.mains) {
+    if (modelPartState(main.id) === 'green') continue;
+    for (const e of seqConnectorEntriesOfMain(main)) {
+      const cst = modelPartState(e.cid);
+      if (cst === 'rest') addSet.add('c:' + e.cid);
+      if (cst !== 'green') installSet.add('c:' + e.cid);
+    }
+  }
+  st.addCount = addSet.size;
+  st.installCount = installSet.size;
+  return st;
+}
+
+function renderSeqSheet() {
+  const list = $('#seqSheetList');
   if (!list) return;
-  const groups = axisGroupList();
-  if (!groups.length) { list.innerHTML = '<div class="empty-tip">当前模型没有可选的轴线</div>'; return; }
-  list.innerHTML = groups.map(g => {
-    const c = g.counts;
-    return `<div class="axis-row">
-      <div class="axis-main"><b>${esc(g.key)}</b><span>主件 ${c.mains} · 小件 ${c.conns} ｜ 未装 ${c.rest} · 今日 ${c.today} · 已装 ${c.green}</span></div>
-      <div class="axis-acts">
-        <button type="button" class="btn mini" data-axis-add="${esc(g.key)}" ${g.addCount ? '' : 'disabled'}>加入今日</button>
-        <button type="button" class="btn mini primary" data-axis-install="${esc(g.key)}" ${g.installCount ? '' : 'disabled'}>标已装</button>
+  const groups = ensureSeqGroups();
+  const counts = { frame: 0, link: 0, layer: 0 };
+  for (const g of groups) counts[g.type] = (counts[g.type] || 0) + 1;
+  $$('#seqTabs [data-seq-tab]').forEach(btn => {
+    const t = btn.dataset.seqTab || 'frame';
+    btn.classList.toggle('active', t === (mv.seqTab || 'frame'));
+    const b = btn.querySelector('b');
+    if (b) b.textContent = String(counts[t] || 0);
+  });
+  const tab = ['frame', 'link', 'layer'].includes(mv.seqTab) ? mv.seqTab : 'frame';
+  const arr = groups.filter(g => g.type === tab).sort((a, b) => a.sort - b.sort);
+  if (!arr.length) { list.innerHTML = '<div class="empty-tip">当前模型没有这一类的分组</div>'; return; }
+  list.innerHTML = arr.map(g => {
+    const s = seqGroupStats(g);
+    return `<div class="seq-row${g.key === mv.seqGroupKey ? ' active' : ''}" data-seq-row="${esc(g.key)}">
+      <div class="seq-main"><b>${esc(g.name)}</b><span>主件 ${s.mains} · 小件 ${s.conns} ｜ 未装 ${s.rest} · 今日 ${s.today} · 已装 ${s.green}</span></div>
+      <div class="seq-acts">
+        <button type="button" class="btn mini" data-seq-add="${esc(g.key)}" ${s.addCount ? '' : 'disabled'}>加入今日</button>
+        <button type="button" class="btn mini primary" data-seq-install="${esc(g.key)}" ${s.installCount ? '' : 'disabled'}>标已装</button>
       </div>
     </div>`;
   }).join('');
 }
 
-function openAxisSheet() {
+function openSeqSheet() {
   if (!mv.loaded) { toast('模型还没加载完成，请稍候'); return; }
+  exitSeqMode();
   closeLegendPanel();
   closeModelSearchResults();
-  hideModelPickHint();
-  renderAxisSheet();
-  openSheet('axisSheet');
+  renderSeqSheet();
+  openSheet('seqSheet');
 }
 
-function axisAddToToday(key) {
+function selectSeqGroup(key, opts) {
+  ensureSeqGroups();
+  const g = mv.seqGroupByKey.get(String(key));
+  if (!g) return;
+  const wasPick = !!mv.seqPick;
+  mv.seqGroupKey = g.key;
+  mv.seqHighlightIds = seqHighlightSet(g);
+  mv.selectedId = null;
+  mv.cardConnFocus = '';
+  seqEnsureGroupVisible(g);
+  if (opts && opts.focus) seqFocusGroup(g);
+  applyModelColors();
+  updateModelSelectionBox();
+  updateModelCard();
+  updateGroupBar();
+  renderModel();
+  if (wasPick) showSeqPickHint('施工顺序：再点其他构件可换组（点「退出」结束）');
+}
+
+function seqHighlightSet(g) {
+  const s = new Set();
+  for (const m of g.mains) s.add(String(m.id));
+  for (const cid of g.connIds) s.add(String(cid));
+  return s;
+}
+
+function seqEnsureGroupVisible(g) {
+  let need = false;
+  for (const p of g.mains) { if (!modelFilterMatch(p)) { need = true; break; } }
+  if (!need) for (const cid of g.connIds) { const p = mv.partsById.get(cid); if (p && !modelFilterMatch(p)) { need = true; break; } }
+  if (need && (mv.filterMode || 'all') !== 'all') setModelFilter('all');
+}
+
+function seqFocusGroup(g) {
+  if (!mv.center || !window.THREE) return;
+  let b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (const p of g.mains) {
+    if (!Array.isArray(p.bbox) || p.bbox.length !== 6) continue;
+    for (let i = 0; i < 3; i++) { b[i] = Math.min(b[i], p.bbox[i]); b[i + 3] = Math.max(b[i + 3], p.bbox[i + 3]); }
+  }
+  if (!Number.isFinite(b[0]) || !Number.isFinite(b[3])) return;
+  const TH = window.THREE;
+  mv.target = new TH.Vector3((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2);
+  const dx = b[3] - b[0], dy = b[4] - b[1], dz = b[5] - b[2];
+  const diag = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1000;
+  mv.radius = Math.max(diag * 1.75, 800);
+}
+
+function seqGroupByKeyForPart(part) {
+  const k = mv.seqPartGroup ? mv.seqPartGroup.get(String(part.id)) : null;
+  return k ? mv.seqGroupByKey.get(k) : null;
+}
+function seqGroupForHit(part, hit) {
+  ensureSeqGroups();
+  if (part.selectable) return seqGroupByKeyForPart(part);
+  const owners = ownerMainsForConnector(part.id)
+    .map(mid => mv.partsById.get(String(mid))).filter(Boolean)
+    .sort((a, b) => pointToBboxDist2(hit.point, a.bbox) - pointToBboxDist2(hit.point, b.bbox));
+  return owners.length ? seqGroupByKeyForPart(owners[0]) : null;
+}
+
+function showSeqPickHint(text) {
+  const el = $('#modelPickHint');
+  if (!el) return;
+  if (modelPickHintTimer) { clearTimeout(modelPickHintTimer); modelPickHintTimer = null; }
+  el.textContent = text || '施工顺序：点模型里的构件，查看它属于哪一组（点「退出」结束）';
+  el.hidden = false;
+}
+
+function setSeqPick(on) {
+  if (on) {
+    if (!mv.loaded) return;
+    if (mv.batchMode) setBatchMode(false, true);
+    closeLegendPanel();
+    if (mv.leak && mv.leak.open) closeModelLeakPanel();
+    mv.seqGroupKey = ''; mv.seqHighlightIds = null; mv.selectedId = null;
+    if ((mv.filterMode || 'all') !== 'all') setModelFilter('all');
+    mv.seqPick = true;
+    hideModelToast();
+    updateGroupBar();
+    updateModelCard();
+    applyModelColors();
+    updateModelSelectionBox();
+    renderModel();
+    showSeqPickHint();
+  } else {
+    exitSeqMode();
+  }
+}
+
+function clearSeqState() {
+  const had = !!(mv.seqPick || mv.seqGroupKey || mv.seqHighlightIds);
+  mv.seqPick = false; mv.seqGroupKey = ''; mv.seqHighlightIds = null;
+  hideModelPickHint();
+  updateGroupBar();
+  return had;
+}
+
+function exitSeqMode() {
+  const had = !!(mv.seqPick || mv.seqGroupKey || mv.seqHighlightIds);
+  clearSeqState();
+  if (!had) return;
+  applyModelColors();
+  updateModelSelectionBox();
+  updateModelCard();
+  renderModel();
+}
+
+function updateGroupBar() {
+  const bar = $('#groupBar');
+  if (!bar) return;
+  const g = mv.seqGroupKey && mv.seqGroupByKey ? mv.seqGroupByKey.get(mv.seqGroupKey) : null;
+  if (!g) { bar.hidden = true; return; }
+  bar.hidden = false;
+  const st = seqGroupStats(g);
+  const title = $('#groupBarTitle'), meta = $('#groupBarMeta');
+  const addBtn = $('#groupAddBtn'), instBtn = $('#groupInstallBtn');
+  if (title) title.textContent = g.name;
+  if (meta) meta.textContent = `主件 ${st.mains} · 小件 ${st.conns} ｜ 未装 ${st.rest} · 今日 ${st.today} · 已装 ${st.green}`;
+  if (addBtn) { addBtn.disabled = !st.addCount; addBtn.textContent = st.addCount ? `加入今日（${st.addCount}）` : '已在今日/已装'; }
+  if (instBtn) { instBtn.disabled = !st.installCount; instBtn.textContent = st.installCount ? `标已装（${st.installCount}）` : '已全部安装'; }
+}
+
+function seqGroupAddToToday(key) {
   if (!state.form) return false;
-  const g = axisGroupList().find(x => x.key === String(key));
+  const groups = ensureSeqGroups();
+  const g = groups.find(x => x.key === String(key));
   if (!g) return false;
   const snapshot = takeSelectionSnapshot();
   let addedMain = 0, addedConn = 0;
@@ -6032,7 +6324,7 @@ function axisAddToToday(key) {
     if (mst !== 'today') {
       if (addPartEntry(main, main.id)) addedMain += 1;
     }
-    for (const e of axisConnectorEntriesOfMain(main)) {
+    for (const e of seqConnectorEntriesOfMain(main)) {
       if (seenConn.has(e.cid)) continue;
       seenConn.add(e.cid);
       const cst = modelPartState(e.cid);
@@ -6050,35 +6342,35 @@ function axisAddToToday(key) {
       if (ok) addedConn += 1;
     }
   }
-  if (!addedMain && !addedConn) { toast('该轴线的构件已全部在今日或已装'); return false; }
-  const text = `已加入今日：${g.key} 主件 ${addedMain} 件、小件 ${addedConn} 件`;
+  if (!addedMain && !addedConn) { toast(`${g.name} 的构件已全部在今日或已装`); return false; }
+  const text = `已加入今日：${g.name} 主件 ${addedMain} 件、小件 ${addedConn} 件`;
   state.lastOp = { type: 'modelAdd', snapshot, text };
   refreshTodayUI();
   syncModelSelectionState();
   scheduleDraft();
-  closeSheet('axisSheet');
   showModelToast(text);
   toast(text);
   return true;
 }
 
-function axisMarkInstalled(key) {
+function seqGroupMarkInstalled(key) {
   if (!state.form) return false;
-  const g = axisGroupList().find(x => x.key === String(key));
+  const groups = ensureSeqGroups();
+  const g = groups.find(x => x.key === String(key));
   if (!g) return false;
   const toMark = new Map();
   for (const main of g.mains) {
     const mst = modelPartState(main.id);
     if (mst === 'green') continue;
     toMark.set(String(main.id), { part: main, via: String(main.id) });
-    for (const e of axisConnectorEntriesOfMain(main)) {
+    for (const e of seqConnectorEntriesOfMain(main)) {
       if (toMark.has(e.cid)) continue;
       if (modelPartState(e.cid) === 'green') continue;
       toMark.set(e.cid, { part: mv.partsById.get(e.cid), via: String(main.id) });
     }
   }
-  if (!toMark.size) { toast('该轴线没有需要标已装的构件'); return false; }
-  if (toMark.size > 1 && !confirm(`将「${g.key}」的 ${toMark.size} 件未装构件标为已装？\n会加入今日清单并随今日日报保存。`)) return false;
+  if (!toMark.size) { toast(`${g.name} 没有需要标已装的构件`); return false; }
+  if (toMark.size > 1 && !confirm(`将「${g.name}」的 ${toMark.size} 件未装构件标为已装？\n会加入今日清单并随今日日报保存。`)) return false;
   const snapshot = takeSelectionSnapshot();
   let marked = 0;
   for (const { part, via } of toMark.values()) {
@@ -6092,13 +6384,12 @@ function axisMarkInstalled(key) {
       marked += 1;
     }
   }
-  if (!marked) { toast('该轴线的构件已标记'); return false; }
-  const text = `已标已装：${g.key} ${marked} 件`;
+  if (!marked) { toast(`${g.name} 的构件已标记`); return false; }
+  const text = `已标已装：${g.name} ${marked} 件`;
   state.lastOp = { type: 'modelAdd', snapshot, text };
   refreshTodayUI();
   syncModelSelectionState();
   scheduleDraft();
-  closeSheet('axisSheet');
   showModelToast(text);
   toast(text);
   return true;
@@ -6123,7 +6414,7 @@ function updateBatchBar() {
 function setBatchMode(on, silent) {
   mv.batchMode = !!on;
   if (!mv.batchMode) mv.batchIds = new Set();
-  if (mv.batchMode) { closeLegendPanel(); hideModelPickHint(); }
+  if (mv.batchMode) { closeLegendPanel(); hideModelPickHint(); clearSeqState(); }
   applyModelColors();
   renderModel();
   updateBatchBar();
@@ -6599,15 +6890,47 @@ function bindV110Events() {
     focusModelPart(id);
     openPartDetail(id);
   });
-  const axisBtn = $('#modelAxisBtn');
-  if (axisBtn) axisBtn.addEventListener('click', openAxisSheet);
-  const axisList = $('#axisSheetList');
-  if (axisList) axisList.addEventListener('click', e => {
-    const addBtn = e.target.closest('[data-axis-add]');
-    if (addBtn) { axisAddToToday(addBtn.dataset.axisAdd || ''); return; }
-    const instBtn = e.target.closest('[data-axis-install]');
-    if (instBtn) axisMarkInstalled(instBtn.dataset.axisInstall || '');
+  const seqBtn = $('#modelSeqBtn');
+  if (seqBtn) seqBtn.addEventListener('click', openSeqSheet);
+  const seqTabs = $('#seqTabs');
+  if (seqTabs) seqTabs.addEventListener('click', e => {
+    const tabBtn = e.target.closest('[data-seq-tab]');
+    if (!tabBtn) return;
+    mv.seqTab = tabBtn.dataset.seqTab || 'frame';
+    renderSeqSheet();
   });
+  const seqPick = $('#seqPickBtn');
+  if (seqPick) seqPick.addEventListener('click', () => {
+    closeSheet('seqSheet');
+    setSeqPick(true);
+  });
+  const seqList = $('#seqSheetList');
+  if (seqList) seqList.addEventListener('click', e => {
+    const addBtn = e.target.closest('[data-seq-add]');
+    if (addBtn) {
+      const key = addBtn.dataset.seqAdd || '';
+      if (seqGroupAddToToday(key)) { closeSheet('seqSheet'); selectSeqGroup(key, { focus: true }); }
+      return;
+    }
+    const instBtn = e.target.closest('[data-seq-install]');
+    if (instBtn) {
+      const key = instBtn.dataset.seqInstall || '';
+      if (seqGroupMarkInstalled(key)) { closeSheet('seqSheet'); selectSeqGroup(key, { focus: true }); }
+      return;
+    }
+    const row = e.target.closest('[data-seq-row]');
+    if (row) {
+      const key = row.dataset.seqRow || '';
+      closeSheet('seqSheet');
+      selectSeqGroup(key, { focus: true });
+    }
+  });
+  const gbClose = $('#groupBarClose');
+  if (gbClose) gbClose.addEventListener('click', exitSeqMode);
+  const gbAdd = $('#groupAddBtn');
+  if (gbAdd) gbAdd.addEventListener('click', () => { if (mv.seqGroupKey) seqGroupAddToToday(mv.seqGroupKey); });
+  const gbInst = $('#groupInstallBtn');
+  if (gbInst) gbInst.addEventListener('click', () => { if (mv.seqGroupKey) seqGroupMarkInstalled(mv.seqGroupKey); });
 }
 
 function showMoreTabIfNeededForToday() {
