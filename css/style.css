@@ -1145,3 +1145,35 @@ html[data-theme="dark"] .worker-chip.active { background: var(--brand); border-c
 
 .update-notes ul.update-list { margin: 6px 0 8px 18px; padding: 0; }
 .update-notes ul.update-list li { margin: 4px 0; line-height: 1.45; }
+
+/* ===== v1.14.0 设置自动保存条 / 推荐预制 / 批量预设 ===== */
+#view-settings { padding-bottom: calc(92px + env(safe-area-inset-bottom)); }
+.settings-save-bar {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(64px + env(safe-area-inset-bottom));
+  width: calc(100% - 24px); max-width: 696px; z-index: 25;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: 12px;
+  background: var(--card); color: var(--muted);
+  border: 1px solid var(--line); box-shadow: 0 3px 14px rgba(15, 40, 34, 0.16);
+  font-size: 12.5px; line-height: 1.35;
+}
+.settings-save-bar #settingsSaveText { flex: 1; min-width: 0; }
+.settings-save-bar .btn { flex: none; }
+.settings-save-bar.dirty { border-color: #d99a3a; background: var(--warn-soft); color: var(--warn); }
+.settings-save-bar.dirty #saveSettingsBtn { box-shadow: 0 0 0 2px rgba(168, 98, 10, 0.25); }
+.preset-batch { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 10px; }
+.pb-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.pb-head b { font-size: 14px; }
+.pb-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.pb-select { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 9px; padding: 7px 8px; background: var(--card); }
+.preset-batch textarea { width: 100%; border: 1px solid var(--line); border-radius: 9px; padding: 8px; background: var(--card); resize: vertical; }
+@media (max-width: 380px) {
+  .settings-save-bar { padding: 7px 8px; font-size: 11.5px; }
+  .settings-save-bar .btn { padding: 6px 10px; font-size: 12px; }
+}
+
+/* v1.14.0 任务卡片预设：输入框与预设下拉各占一行，避免互相挤压 */
+.task-grid .tp-line { flex-wrap: wrap; }
+.task-grid .tp-line input { flex: 1 1 100%; width: 100%; }
+.task-grid .tp-line .tp-select { flex: 1 1 100%; width: 100%; font-size: 12.5px; color: var(--ink); padding: 5px 7px; }

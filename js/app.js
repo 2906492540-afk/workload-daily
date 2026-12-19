@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.13.0';
+const APP_VERSION = 'v1.14.0';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -53,8 +53,9 @@ const DEFAULT_TEMPLATE = `每日施工日报
 五、明日工作安排
 {plan}`;
 const DEFAULT_TRADES = ['阿工', '起重', '司机'];
-const DEFAULT_UNITS = ['片', '框', '根', '个', '包', '车', '件', '处', '项', '人', '吨', '米', '套', '辆', '台', '组'];
-const DEFAULT_MACHINE_CATALOG = [
+const PRE_V114_UNITS = ['片', '框', '根', '个', '包', '车', '件', '处', '项', '人', '吨', '米', '套', '辆', '台', '组'];
+const DEFAULT_UNITS = ['件', '套', '根', '片', '块', '条', '个', '组', '吨', '米', '台', '辆', '车', '包', '处', '项', '人'];
+const PRE_V114_MACHINE_CATALOG = [
   { name: '50t吊车', unit: '辆', hours: 10 },
   { name: '100t吊车', unit: '辆', hours: 10 },
   { name: '5t叉车', unit: '台', hours: 10 },
@@ -62,10 +63,20 @@ const DEFAULT_MACHINE_CATALOG = [
   { name: '曲臂车', unit: '台', hours: 10 },
   { name: '焊机', unit: '台', hours: 8 }
 ];
+const DEFAULT_MACHINE_CATALOG = [
+  { name: '50t吊车', unit: '辆', hours: 10 },
+  { name: '100t吊车', unit: '辆', hours: 10 },
+  { name: '5t叉车', unit: '台', hours: 10 },
+  { name: '平板车', unit: '辆', hours: 10 },
+  { name: '发电机', unit: '台', hours: 8 },
+  { name: '曲臂车', unit: '台', hours: 10 },
+  { name: '焊机', unit: '台', hours: 8 }
+];
+const PRE_V114_TASK_NAMES = ['组对', '安装', '螺栓紧固', '倒运', '装车', '卸车', '掏箱', '清点标记', '分拣', '养护', '凿毛', '自检', '检查', '其他'];
 const DEFAULT_TASK_CATALOG = [
-  { key: 'fitup', name: '组对', unit: '片', stage: 'fitup', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
-  { key: 'install', name: '安装', unit: '根', stage: 'install', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
-  { key: 'bolt', name: '螺栓紧固', unit: '片', stage: 'bolt', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'fitup', name: '组对', unit: '件', stage: 'fitup', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'install', name: '安装', unit: '件', stage: 'install', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'bolt', name: '螺栓紧固', unit: '套', stage: 'bolt', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
   { key: 'transport', name: '倒运', unit: '车', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
   { key: 'load', name: '装车', unit: '车', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
   { key: 'unload', name: '卸车', unit: '车', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
@@ -76,8 +87,20 @@ const DEFAULT_TASK_CATALOG = [
   { key: 'chisel', name: '凿毛', unit: '个', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
   { key: 'selfcheck', name: '自检', unit: '处', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
   { key: 'inspect', name: '检查', unit: '项', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
-  { key: 'other', name: '其他', unit: '项', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' }
+  { key: 'other', name: '其他', unit: '项', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'steelcol', name: '钢柱安装', unit: '件', stage: 'install', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'steelbeam', name: '钢梁安装', unit: '件', stage: 'install', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'brace', name: '支撑安装', unit: '件', stage: 'install', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' },
+  { key: 'plate', name: '连接板安装', unit: '件', stage: 'install', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' }
 ];
+const MODEL_GRID_AXES = {
+  'PR-12-M1': { nums: ['01', '02', '03', '04'], letters: ['A', 'B'] },
+  'PR-12-M2': { nums: ['05', '06', '07', '08', '09', '10', '11', '12'], letters: ['A', 'B'] },
+  'PR-12-M3': { nums: ['13', '14', '15', '16', '17', '18', '19'], letters: ['A', 'B', 'C'] },
+  'PR-12-M4': { nums: ['21', '22', '23', '24', '25', '26', '27'], letters: ['A', 'B', 'C', 'D'] },
+  'PR-12-M5': { nums: ['28', '29', '30', '31', '32', '33', '34'], letters: ['A', 'B'] }
+};
+const RECOMMENDED_SETTINGS_REV = 'v1.14';
 const TASK_STATUS_OPTIONS = [
   { value: 'done', label: '完成' },
   { value: 'partial', label: '部分完成' },
@@ -96,7 +119,11 @@ const TASK_STAGES = [
 ];
 const TYPE_ORDER = ['C', 'B', 'H', 'Hb', 'LP', 'Lp', 'V', 'Vb'];
 const DEFAULT_WORKERS = [];
-const DEFAULT_TASK_PRESETS = { area: [], axis: [], desc: [] };
+const DEFAULT_TASK_PRESETS = {
+  area: ['PR-12-M1', 'PR-12-M2', 'PR-12-M3', 'PR-12-M4', 'PR-12-M5'],
+  axis: [],
+  desc: ['钢柱', '钢梁', '水平支撑', '垂直支撑', '连接板', '高强螺栓', '斜撑', '组对', '焊接', '倒运', '卸车', '其他']
+};
 const TASK_PRESET_KINDS = [
   { key: 'area', label: '区域' },
   { key: 'axis', label: '轴线' },
@@ -187,6 +214,17 @@ function normalizeTaskPresets(raw) {
   return out;
 }
 
+function modelAreaKeyFromText(text) {
+  const m = String(text || '').trim().toUpperCase().match(/PR-12-M\d/);
+  return m ? m[0] : String(text || '').trim().toUpperCase();
+}
+
+function axisDefaultsForArea(areaText) {
+  const def = MODEL_GRID_AXES[modelAreaKeyFromText(areaText)];
+  if (!def) return [];
+  return [...def.nums.map(n => n + '轴'), ...def.letters.map(l => l + '轴')];
+}
+
 function normalizeTaskCatalog(list) {
   const src = Array.isArray(list) && list.length ? list : DEFAULT_TASK_CATALOG;
   return src.map(t => ({
@@ -225,6 +263,40 @@ function normalizeMachineCatalog(list) {
 function normalizeSettings(raw) {
   const base = emptyDb().settings;
   const s = Object.assign({}, base, raw || {});
+  const rawObj = raw && typeof raw === 'object' ? raw : {};
+  const needRecommend = !rawObj.presetRev;
+  if (needRecommend) {
+    const rawUnits = Array.isArray(rawObj.units) ? cleanList(rawObj.units) : null;
+    if (!rawUnits || !rawUnits.length) s.units = [...DEFAULT_UNITS];
+    else if (JSON.stringify(rawUnits) === JSON.stringify(PRE_V114_UNITS)) s.units = [...DEFAULT_UNITS];
+    const rawMachines = Array.isArray(rawObj.machineCatalog) ? normalizeMachineCatalog(rawObj.machineCatalog) : null;
+    if (rawMachines && JSON.stringify(rawMachines.map(m => ({ name: m.name, unit: m.unit, hours: num(m.hours) }))) === JSON.stringify(PRE_V114_MACHINE_CATALOG)) {
+      s.machineCatalog = DEFAULT_MACHINE_CATALOG.map(m => ({ ...m }));
+    }
+    if (Array.isArray(rawObj.taskCatalog) && rawObj.taskCatalog.length) {
+      const names = rawObj.taskCatalog.map(t => t && t.name);
+      if (JSON.stringify(names) === JSON.stringify(PRE_V114_TASK_NAMES)) {
+        s.taskCatalog = DEFAULT_TASK_CATALOG.map(t => ({ ...t }));
+      } else {
+        s.taskCatalog = rawObj.taskCatalog.map(t => {
+          if (!t) return t;
+          let unit = t.unit;
+          if (t.name === '组对' && unit === '片') unit = '件';
+          if (t.name === '安装' && unit === '根') unit = '件';
+          if (t.name === '螺栓紧固' && unit === '片') unit = '套';
+          return Object.assign({}, t, { unit });
+        });
+      }
+    }
+    const rawPresets = rawObj.taskPresets && typeof rawObj.taskPresets === 'object' ? rawObj.taskPresets : null;
+    if (rawPresets) {
+      const emptyAll = ['area', 'axis', 'desc'].every(k => !cleanList(rawPresets[k]).length);
+      if (emptyAll) s.taskPresets = { area: [...DEFAULT_TASK_PRESETS.area], axis: [], desc: [...DEFAULT_TASK_PRESETS.desc] };
+    } else {
+      s.taskPresets = { area: [...DEFAULT_TASK_PRESETS.area], axis: [], desc: [...DEFAULT_TASK_PRESETS.desc] };
+    }
+    s.presetRev = RECOMMENDED_SETTINGS_REV;
+  }
   const tpl = String(s.template || '').trim();
   s.template = (!tpl || tpl === OLD_DEFAULT_TEMPLATE.trim() || tpl === V11_DEFAULT_TEMPLATE.trim() || tpl === V12_DEFAULT_TEMPLATE.trim())
     ? DEFAULT_TEMPLATE : tpl;
@@ -238,6 +310,7 @@ function normalizeSettings(raw) {
   s.currentArea = String(s.currentArea || DEFAULT_MODEL_AREA).trim() || DEFAULT_MODEL_AREA;
   s.theme = s.theme === 'dark' ? 'dark' : 'light';
   s.largeFont = !!s.largeFont;
+  s.presetRev = String(s.presetRev || RECOMMENDED_SETTINGS_REV);
   return s;
 }
 
@@ -251,7 +324,8 @@ function emptyDb() {
       machineCatalog: DEFAULT_MACHINE_CATALOG.map(m => ({ ...m })),
       taskCatalog: DEFAULT_TASK_CATALOG.map(t => ({ ...t })),
       workerNames: [...DEFAULT_WORKERS],
-      taskPresets: { area: [], axis: [], desc: [] },
+      taskPresets: { area: [...DEFAULT_TASK_PRESETS.area], axis: [...DEFAULT_TASK_PRESETS.axis], desc: [...DEFAULT_TASK_PRESETS.desc] },
+      presetRev: RECOMMENDED_SETTINGS_REV,
       currentArea: DEFAULT_MODEL_AREA,
       theme: 'light',
       largeFont: false
@@ -265,7 +339,7 @@ function emptyDb() {
 function migrateDb(d) {
   const base = emptyDb();
   const srcVersion = Number(d.schemaVersion != null ? d.schemaVersion : (d.version != null ? d.version : 1));
-  const settings = normalizeSettings(Object.assign({}, base.settings, d.settings || {}));
+  const settings = normalizeSettings(d.settings || {});
 
   const areas = Array.isArray(d.areas) ? d.areas : [];
   const areaMap = new Map(areas.map(a => [a.id, a]));
@@ -377,7 +451,9 @@ let state = {
   copiedFrom: '',
   lastOp: null,
   progressArea: 'all',
-  moreTab: 'progress'
+  moreTab: 'progress',
+  settingsDirty: false,
+  settingsTimer: null
 };
 let draftTimer = null;
 
@@ -1366,20 +1442,33 @@ function noteTaskRecent(field, value) {
   writeLsJson(TASK_RECENT_KEY, store);
 }
 
-function taskFieldPresetList(field, current) {
+function taskFieldPresetList(field, current, area) {
   const preset = (db.settings && db.settings.taskPresets && db.settings.taskPresets[field]) || [];
   const recent = taskRecentList(field);
   const out = [];
   const seen = new Set();
   const add = v => { const x = String(v || '').trim(); if (!x || seen.has(x)) return; seen.add(x); out.push(x); };
+  if (field === 'axis') for (const v of axisDefaultsForArea(area)) add(v);
   for (const v of preset) add(v);
   for (const v of recent) add(v);
+  if (field === 'area') for (const k of Object.keys(MODEL_GRID_AXES)) add(k);
   return out;
 }
 
-function taskPresetOptionsHTML(field, current) {
-  const list = taskFieldPresetList(field, current);
+function taskPresetOptionsHTML(field, current, area) {
+  const list = taskFieldPresetList(field, current, area);
   return '<option value="">预设</option>' + list.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+}
+
+function refreshTaskCardAxisPresets(card) {
+  if (!card || !state.form) return;
+  const t = state.form.tasks[Number(card.dataset.idx)];
+  if (!t) return;
+  const sel = card.querySelector('select[data-tpreset="axis"]');
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = taskPresetOptionsHTML('axis', t.axis, t.area);
+  sel.value = cur && [...sel.options].some(o => o.value === cur) ? cur : '';
 }
 
 function taskCardHTML(t, i) {
@@ -1393,7 +1482,7 @@ function taskCardHTML(t, i) {
     </div>
     <div class="task-grid">
       <label class="tp-field"><span>区域</span><span class="tp-line"><input type="text" data-tf="area" value="${esc(t.area)}" placeholder="如 PR-12-M3"><select class="tp-select" data-tpreset="area" aria-label="选择区域预设">${taskPresetOptionsHTML('area', t.area)}</select></span></label>
-      <label class="tp-field"><span>轴线</span><span class="tp-line"><input type="text" data-tf="axis" value="${esc(t.axis)}" placeholder="如 12-13轴"><select class="tp-select" data-tpreset="axis" aria-label="选择轴线预设">${taskPresetOptionsHTML('axis', t.axis)}</select></span></label>
+      <label class="tp-field"><span>轴线</span><span class="tp-line"><input type="text" data-tf="axis" value="${esc(t.axis)}" placeholder="如 12-13轴"><select class="tp-select" data-tpreset="axis" aria-label="选择轴线预设">${taskPresetOptionsHTML('axis', t.axis, t.area)}</select></span></label>
       <label class="wide tp-field"><span>内容</span><span class="tp-line"><input type="text" data-tf="desc" value="${esc(t.desc)}" placeholder="如 横梁 / 斜撑 / 倒运"><select class="tp-select" data-tpreset="desc" aria-label="选择内容预设">${taskPresetOptionsHTML('desc', t.desc)}</select></span></label>
       <label><span>数量</span><input type="number" inputmode="decimal" min="0" step="1" data-tf="qty" value="${t.qty ? esc(t.qty) : ''}" placeholder="0"></label>
       <label><span>单位</span><select data-tf="unit">${unitOptions(t.unit || (def && def.unit) || '件')}</select></label>
@@ -2575,14 +2664,61 @@ function clearAllData() {
 
 /* ================= 设置 ================= */
 
-function showSettingsDirty() {
-  const el = $('#settingsDirtyHint');
-  if (el) el.hidden = false;
+function settingsNowLabel() {
+  const d = new Date();
+  return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
 }
 
-function clearSettingsDirty() {
+function setSettingsStatus(text) {
   const el = $('#settingsDirtyHint');
-  if (el) el.hidden = true;
+  if (!el) return;
+  const t = $('#settingsSaveText');
+  if (t) t.textContent = text;
+  else el.textContent = text;
+}
+
+function showSettingsDirty() {
+  state.settingsDirty = true;
+  const el = $('#settingsDirtyHint');
+  if (el) el.classList.add('dirty');
+  setSettingsStatus('有修改，正在自动保存…');
+  scheduleSettingsAutoSave();
+}
+
+function clearSettingsDirty(text) {
+  state.settingsDirty = false;
+  const el = $('#settingsDirtyHint');
+  if (el) el.classList.remove('dirty');
+  setSettingsStatus(text || '设置修改后会自动保存');
+}
+
+function scheduleSettingsAutoSave() {
+  clearTimeout(state.settingsTimer);
+  state.settingsTimer = setTimeout(() => {
+    state.settingsTimer = null;
+    saveAllSettings({ auto: true, silent: true });
+  }, 450);
+}
+
+function flushSettingsAutoSave() {
+  if (!state.settingsDirty) return false;
+  clearTimeout(state.settingsTimer);
+  state.settingsTimer = null;
+  return saveAllSettings({ auto: true, silent: true });
+}
+
+function restoreRecommendedSettings() {
+  if (!confirm('按 M1–M5 模型图纸恢复推荐预制（设备模板、任务类型库、字段预设、单位列表）？\n不会修改队伍名称、日报模板、人员名单和已保存的日报。')) return;
+  db.settings.machineCatalog = DEFAULT_MACHINE_CATALOG.map(m => ({ ...m }));
+  db.settings.taskCatalog = DEFAULT_TASK_CATALOG.map(t => ({ ...t }));
+  db.settings.taskPresets = { area: [...DEFAULT_TASK_PRESETS.area], axis: [...DEFAULT_TASK_PRESETS.axis], desc: [...DEFAULT_TASK_PRESETS.desc] };
+  db.settings.units = [...DEFAULT_UNITS];
+  db.settings.presetRev = RECOMMENDED_SETTINGS_REV;
+  saveDb();
+  syncSettingsUI();
+  renderMachineList();
+  clearSettingsDirty('已恢复推荐预制 ' + settingsNowLabel());
+  toast('已恢复推荐预制');
 }
 
 function workerRowHTML(name) {
@@ -2692,37 +2828,46 @@ function parseMachineCatalogText(text) {
   return out;
 }
 
-function saveSettings() {
+function saveAllSettings(opts = {}) {
+  if (!state.settingsDirty && opts.auto) return false;
+  const teamEl = $('#settingsTeam');
+  if (!teamEl) return false;
   const oldTeam = db.settings.team || '';
-  const team = String($('#settingsTeam').value || '').trim() || '606';
-  const template = String($('#settingsTemplate').value || '').trim() || DEFAULT_TEMPLATE;
+  const team = String(teamEl.value || '').trim() || '606';
+  const template = String(($('#settingsTemplate') || {}).value || '').trim() || DEFAULT_TEMPLATE;
+  const mcat = readMachineEditor($('#machineSettingsRows'));
+  const unitsRaw = String(($('#settingsUnits') || {}).value || '');
+  const units = [...new Set(unitsRaw.split(/[，,、\s]+/).map(x => x.trim()).filter(Boolean))];
+  const tc = collectTaskCatalogFromEditor();
   db.settings.team = team;
   db.settings.template = template;
+  db.settings.machineCatalog = mcat.length ? normalizeMachineCatalog(mcat) : DEFAULT_MACHINE_CATALOG.map(m => ({ ...m }));
+  db.settings.units = units.length ? units : [...DEFAULT_UNITS];
+  db.settings.taskCatalog = tc.length ? normalizeTaskCatalog(tc) : DEFAULT_TASK_CATALOG.map(t => ({ ...t }));
+  db.settings.workerNames = collectWorkerSettings();
+  db.settings.taskPresets = collectTaskPresetsFromEditor();
+  db.settings.presetRev = RECOMMENDED_SETTINGS_REV;
   saveDb();
-  clearSettingsDirty();
-  syncSettingsUI();
   if (state.form && (!state.form.team || state.form.team === oldTeam) && team !== oldTeam) {
     state.form.team = team;
     scheduleDraft();
   }
+  clearSettingsDirty((opts.auto ? '已自动保存 ' : '已保存 ') + settingsNowLabel());
+  updateHeaderTitle();
+  updateAreaBadge();
   refreshTodayUI();
-  toast('设置已保存');
+  renderModelSettingsPanel();
+  renderMachineList();
+  if (!opts.silent) toast(opts.toastText || '全部设置已保存');
+  return true;
+}
+
+function saveSettings() {
+  return saveAllSettings({ toastText: '全部设置已保存' });
 }
 
 function saveConfig() {
-  const mcat = readMachineEditor($('#machineSettingsRows'));
-  db.settings.machineCatalog = mcat.length ? normalizeMachineCatalog(mcat) : DEFAULT_MACHINE_CATALOG.map(m => ({ ...m }));
-  const units = [...new Set(String($('#settingsUnits').value || '').split(/[，,、\s]+/).map(s => s.trim()).filter(Boolean))];
-  db.settings.units = units.length ? units : [...DEFAULT_UNITS];
-  const tc = collectTaskCatalogFromEditor();
-  db.settings.taskCatalog = tc.length ? tc : DEFAULT_TASK_CATALOG.map(t => ({ ...t }));
-  db.settings.workerNames = collectWorkerSettings();
-  db.settings.taskPresets = collectTaskPresetsFromEditor();
-  saveDb();
-  clearSettingsDirty();
-  syncSettingsUI();
-  refreshTodayUI();
-  toast('配置已保存');
+  return saveAllSettings({ toastText: '全部设置已保存' });
 }
 
 /* ================= 版本与回退 ================= */
@@ -2940,6 +3085,7 @@ async function applyAppUpdate() {
 /* ================= 视图切换 ================= */
 
 function showView(view, sub) {
+  if (state.view === 'more' && state.moreTab === 'settings' && state.settingsDirty) flushSettingsAutoSave();
   const legacy = { progress: 'more', data: 'more', settings: 'more' };
   let target = legacy[view] || view;
   let moreTab = legacy[view] ? view : sub;
@@ -2959,12 +3105,17 @@ function showView(view, sub) {
 
 function showMoreTab(tab) {
   const t = (tab === 'progress' || tab === 'data' || tab === 'settings') ? tab : 'progress';
+  if (state.moreTab === 'settings' && t !== 'settings' && state.settingsDirty) flushSettingsAutoSave();
   state.moreTab = t;
   $$('.more-tab').forEach(btn => btn.classList.toggle('active', btn.dataset.moreTab === t));
   $$('.more-pane').forEach(p => { p.hidden = p.id !== 'view-' + t; });
   if (t === 'progress') renderProgress();
   if (t === 'data') renderAreas();
-  if (t === 'settings') { clearSettingsDirty(); syncSettingsUI(); renderModelSettingsPanel(); }
+  if (t === 'settings') {
+    if (state.settingsDirty) flushSettingsAutoSave();
+    syncSettingsUI();
+    renderModelSettingsPanel();
+  }
   window.scrollTo({ top: 0, behavior: 'auto' });
 }
 
@@ -3081,6 +3232,7 @@ function bindEvents() {
     if (!t) return;
     if (field === 'qty' || field === 'persons') t[field] = num(e.target.value);
     else if (field !== 'typeKey' && field !== 'status' && field !== 'unit') t[field] = e.target.value;
+    if (field === 'area') refreshTaskCardAxisPresets(card);
     updateTaskPreview(idx);
     renderIssues();
     renderAutoPlan();
@@ -3397,22 +3549,32 @@ function bindEvents() {
   $('#clearBtn').addEventListener('click', clearAllData);
 
   // 设置
-  $('#saveSettingsBtn').addEventListener('click', saveSettings);
-  $('#resetTemplateBtn').addEventListener('click', () => {
+  const saveAllBtn = $('#saveSettingsBtn');
+  if (saveAllBtn) saveAllBtn.addEventListener('click', saveSettings);
+  const resetTplBtn = $('#resetTemplateBtn');
+  if (resetTplBtn) resetTplBtn.addEventListener('click', () => {
     $('#settingsTemplate').value = DEFAULT_TEMPLATE;
-    toast('已填入默认模板，请点「保存设置」');
+    showSettingsDirty();
+    toast('已恢复默认模板，正在保存');
   });
-  $('#saveConfigBtn').addEventListener('click', saveConfig);
-  $('#addTaskTypeBtn').addEventListener('click', () => {
+  const saveConfigBtn = $('#saveConfigBtn');
+  if (saveConfigBtn) saveConfigBtn.addEventListener('click', saveConfig);
+  const restoreBtn = $('#restoreRecommendedBtn');
+  if (restoreBtn) restoreBtn.addEventListener('click', restoreRecommendedSettings);
+  const addTaskTypeBtn = $('#addTaskTypeBtn');
+  if (addTaskTypeBtn) addTaskTypeBtn.addEventListener('click', () => {
     const wrap = $('#taskTypeSettings');
     if (!wrap) return;
     const tmp = document.createElement('div');
     tmp.innerHTML = taskTypeEditorRowHTML({ key: '', name: '', unit: '件', stage: 'none', template: '{area} {axis} {desc}{type} {qty}{unit}{persons}' });
     wrap.appendChild(tmp.firstElementChild);
+    showSettingsDirty();
   });
-  $('#resetTaskTypesBtn').addEventListener('click', () => {
+  const resetTaskTypesBtn = $('#resetTaskTypesBtn');
+  if (resetTaskTypesBtn) resetTaskTypesBtn.addEventListener('click', () => {
     renderTaskCatalogEditor(DEFAULT_TASK_CATALOG);
-    toast('已恢复默认类型库，请点「保存配置」');
+    showSettingsDirty();
+    toast('已恢复推荐任务类型，正在保存');
   });
   const checkUpdateBtn = $('#checkUpdateBtn');
   if (checkUpdateBtn) checkUpdateBtn.addEventListener('click', checkForUpdate);
@@ -3423,7 +3585,7 @@ function bindEvents() {
     const del = e.target.closest('[data-tt-del]');
     if (!del) return;
     const row = del.closest('.tt-row');
-    if (row) row.remove();
+    if (row) { row.remove(); showSettingsDirty(); }
   });
 
   // 网络状态
@@ -3435,11 +3597,13 @@ function bindEvents() {
     if (document.hidden) {
       clearTimeout(draftTimer);
       savingDraftNow();
+      if (state.settingsDirty) flushSettingsAutoSave();
     }
   });
   window.addEventListener('pagehide', () => {
     clearTimeout(draftTimer);
     savingDraftNow();
+    if (state.settingsDirty) flushSettingsAutoSave();
   });
 }
 
@@ -7637,6 +7801,27 @@ function bindV113Events() {
     wrap.insertAdjacentHTML('beforeend', workerRowHTML(''));
     showSettingsDirty();
   });
+  const presetBatchAdd = $('#presetBatchAddBtn');
+  if (presetBatchAdd) presetBatchAdd.addEventListener('click', () => {
+    const kind = String(($('#presetBatchKind') || {}).value || 'area');
+    const textEl = $('#presetBatchText');
+    const lines = String((textEl && textEl.value) || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    if (!lines.length) { toast('请输入预设，每行一条'); return; }
+    const wrap = $('#taskPreset' + kind.charAt(0).toUpperCase() + kind.slice(1));
+    if (!wrap) return;
+    const existing = new Set($$('[data-preset-input]', wrap).map(i => String(i.value || '').trim()).filter(Boolean));
+    let added = 0;
+    for (const line of lines) {
+      if (existing.has(line)) continue;
+      existing.add(line);
+      if (wrap.querySelector('.empty-tip')) wrap.innerHTML = '';
+      wrap.insertAdjacentHTML('beforeend', presetRowHTML(line));
+      added += 1;
+    }
+    if (textEl) textEl.value = '';
+    if (added) { showSettingsDirty(); toast(`已添加 ${added} 条预设，正在保存`); }
+    else toast('这些预设已存在');
+  });
 
   // 任务字段：预设下拉 + 自动记住最近输入
   const taskList = $('#taskList');
@@ -7655,6 +7840,7 @@ function bindV113Events() {
             t[field] = val;
             const inp = card.querySelector(`[data-tf="${field}"]`);
             if (inp) inp.value = val;
+            if (field === 'area') refreshTaskCardAxisPresets(card);
             noteTaskRecent(field, val);
             updateTaskPreview(idx);
             renderIssues();
