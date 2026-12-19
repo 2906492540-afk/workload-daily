@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.14.0';
+const APP_VERSION = 'v1.14.1';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -4157,6 +4157,8 @@ const mv = {
 };
 let modelPromptAction = null;
 let modelIndexAreas = [];
+let modelInstalledVersions = {};
+let modelInstalledScanned = false;
 
 /* ---------- 3D 分类筛选 / 最近点选（v1.10） ---------- */
 
@@ -4293,32 +4295,124 @@ function hideModelPrompt() {
   modelPromptAction = null;
 }
 
+function installedVersionForArea(areaId) {
+  const cur = String(areaId || '');
+  if (!cur) return '';
+  if (modelInstalledVersions && Object.prototype.hasOwnProperty.call(modelInstalledVersions, cur)) {
+    return String(modelInstalledVersions[cur] || '');
+  }
+  if (!modelInstalledScanned) {
+    const mf = readLsJson(modelManifestCacheKey(cur), null);
+    return (mf && mf.version) ? String(mf.version) : '';
+  }
+  return '';
+}
+
+async function scanModelInstalledVersions(areas) {
+  const list = Array.isArray(areas) ? areas : [];
+  const found = {};
+  if ('caches' in window) {
+    try {
+      const names = await caches.keys();
+      for (const name of names) {
+        if (!name.startsWith('workload-models-')) continue;
+        const rest = name.slice('workload-models-'.length);
+        let bestId = '', bestVer = '';
+        for (const a of list) {
+          const id = String((a && a.id) || '');
+          if (!id) continue;
+          const pref = id + '-';
+          if (rest.startsWith(pref) && rest.length > pref.length && id.length > bestId.length) {
+            bestId = id;
+            bestVer = rest.slice(pref.length);
+          }
+        }
+        if (bestId) {
+          const old = found[bestId];
+          if (!old || String(bestVer).localeCompare(String(old)) > 0) found[bestId] = bestVer;
+        }
+      }
+      modelInstalledScanned = true;
+    } catch (e) { modelInstalledScanned = false; }
+  }
+  for (const a of list) {
+    const id = String((a && a.id) || '');
+    if (!id || found[id]) continue;
+    if (!('caches' in window)) {
+      const mf = readLsJson(modelManifestCacheKey(id), null);
+      if (mf && mf.version) found[id] = String(mf.version);
+    }
+  }
+  modelInstalledVersions = found;
+  return found;
+}
+
+async function cacheManifestForVersion(areaId, version) {
+  const ver = String(version || '');
+  try {
+    const cached = readLsJson(modelManifestCacheKey(areaId), null);
+    if (cached && String(cached.version) === ver && Array.isArray(cached.files) && cached.files.length) return cached;
+    if (!('caches' in window)) return null;
+    const name = modelCacheName(areaId, ver);
+    const names = await caches.keys();
+    if (!names.includes(name)) return null;
+    const cache = await caches.open(name);
+    const reqs = await cache.keys();
+    const have = new Set();
+    for (const req of reqs) {
+      try { const p = String(req && req.url || '').split('?')[0].split('/').pop(); if (p) have.add(p); } catch (e) {}
+    }
+    const order = ['parts.json', 'links.json', 'model.glb', 'bom.json'];
+    const files = [];
+    for (const fn of order) {
+      if (!have.has(fn)) continue;
+      let size = 0;
+      try {
+        const res = await cache.match(modelFileUrl(areaId, fn, ver));
+        if (res) size = (await res.clone().arrayBuffer()).byteLength;
+      } catch (e) {}
+      files.push({ url: './' + fn, size, sha256: '' });
+    }
+    if (!files.length) return null;
+    return { area: areaId, name: areaId, version: ver, files };
+  } catch (e) { return null; }
+}
+
 function checkModelUpdateAvailable(areaId) {
   const cur = String(areaId || modelAreaId());
   const idx = readLsJson(MODEL_INDEX_CACHE_KEY, { areas: [] });
   const info = ((idx && idx.areas) || []).find(a => String(a.id) === cur);
-  const mf = readLsJson(modelManifestCacheKey(cur), null);
-  if (info && info.version && mf && mf.version && String(info.version) !== String(mf.version)) {
-    return { areaId: cur, version: String(info.version), cachedVersion: String(mf.version), name: info.name || cur };
+  const installed = installedVersionForArea(cur);
+  if (info && info.version && installed && String(info.version) !== installed) {
+    return { areaId: cur, version: String(info.version), cachedVersion: installed, name: info.name || cur };
   }
   return null;
 }
 
 function updateModelUpdateBanner() {
   const btn = $('#modelUpdateBanner');
-  if (!btn) return;
-  if (navigator.onLine === false) { btn.hidden = true; return; }
-  if (mv.open) {
-    const up = checkModelUpdateAvailable(mv.areaId || modelAreaId());
-    if (up) {
+  const notice = $('#modelUpdateNotice');
+  const offline = navigator.onLine === false;
+  const up = offline ? null : checkModelUpdateAvailable(mv.open ? (mv.areaId || modelAreaId()) : modelAreaId());
+  if (btn) {
+    if (up && mv.open) {
       btn.hidden = false;
       btn.disabled = false;
       btn.dataset.area = up.areaId;
       btn.textContent = `发现新模型 ${up.version}（本地 ${up.cachedVersion}），点此更新`;
-      return;
+    } else {
+      btn.hidden = true;
     }
   }
-  btn.hidden = true;
+  if (notice) {
+    if (up) {
+      notice.hidden = false;
+      notice.dataset.area = up.areaId;
+      notice.textContent = `模型有更新：线上 ${up.version}（本地 ${up.cachedVersion}），点此更新模型`;
+    } else {
+      notice.hidden = true;
+    }
+  }
 }
 
 function bomCacheKey(areaId) { return 'workload-bom-' + areaId + '-v1'; }
@@ -4382,6 +4476,10 @@ async function fetchModelIndex(forceOnline) {
   const cached = readLsJson(MODEL_INDEX_CACHE_KEY, { areas: [] });
   const areas = onlineAreas || (cached && Array.isArray(cached.areas) ? cached.areas : []);
   modelIndexAreas = areas;
+  const scanAreas = (areas || []).slice();
+  const curArea = modelAreaId();
+  if (!scanAreas.some(a => String(a.id) === String(curArea))) scanAreas.push({ id: curArea, name: curArea });
+  await scanModelInstalledVersions(scanAreas);
   updateModelUpdateBanner();
   return { online: !!onlineAreas, areas };
 }
@@ -4392,7 +4490,6 @@ async function fetchModelManifest(areaId) {
     if (res.ok) {
       const mf = await res.json();
       if (mf && mf.version) {
-        writeLsJson(modelManifestCacheKey(areaId), mf);
         return { online: true, manifest: mf };
       }
     }
@@ -4433,6 +4530,9 @@ async function downloadModelFiles(areaId, version, manifest, onProgress) {
       if (n.startsWith('workload-models-' + areaId + '-') && n !== modelCacheName(areaId, version)) await caches.delete(n);
     }
   } catch (e) { /* 清理旧缓存失败不影响使用 */ }
+  writeLsJson(modelManifestCacheKey(areaId), manifest);
+  modelInstalledVersions[String(areaId)] = String(version);
+  modelInstalledScanned = true;
 }
 
 async function readModelPackage(areaId, version, manifest) {
@@ -5250,7 +5350,9 @@ async function loadModelForView() {
     const areaId = String(info.id || want);
     await syncAreaFromBom(areaId, info.name);
     const mfRes = await fetchModelManifest(areaId);
-    const manifest = mfRes.manifest;
+    const installedVer = installedVersionForArea(areaId);
+    let manifest = mfRes.manifest;
+    if (!manifest && installedVer) manifest = await cacheManifestForVersion(areaId, installedVer);
     if (!manifest || !Array.isArray(manifest.files)) {
       if (loading) loading.hidden = true;
       const offline = navigator.onLine === false;
@@ -5263,18 +5365,42 @@ async function loadModelForView() {
       return;
     }
     const version = String(manifest.version || info.version || '0');
+    const isUpdate = !!(installedVer && String(installedVer) !== version);
     const cached = await modelFilesCached(areaId, version, manifest);
     if (!cached) {
       const total = (manifest.files || []).reduce((a, f) => a + (Number(f.size) || 0), 0);
       if (loading) loading.hidden = true;
       const offline = navigator.onLine === false;
-      showModelPrompt(
-        offline ? '需要联网下载当前工段模型' : '下载当前工段模型',
-        offline
-          ? `工段：${info.name || areaId}（${areaId}），约 ${(total / 1048576).toFixed(1)} MB。当前没有网络，请联网后点「重试下载」；其它功能照常可用。`
-          : `工段：${info.name || areaId}（${areaId}），约 ${(total / 1048576).toFixed(1)} MB。首次使用需联网下载，下载后可离线使用。`,
-        offline ? '重试下载' : '下载模型',
-        async () => {
+      const label = info.name || areaId;
+      if (offline) {
+        showModelPrompt('需要联网下载当前工段模型',
+          `工段：${label}（${areaId}），约 ${(total / 1048576).toFixed(1)} MB。当前没有网络，请联网后点「重试下载」；其它功能照常可用。`,
+          '重试下载', async () => { await loadModelForView(); });
+        return;
+      }
+      if (isUpdate) {
+        showModelPrompt(`发现新模型 ${version}`,
+          `工段：${label}（${areaId}）。本地已下载版本 ${installedVer}，线上最新版本 ${version}（约 ${(total / 1048576).toFixed(1)} MB）。点「更新模型」下载新版本，更新后可离线使用。`,
+          '更新模型', async () => {
+            const btn = $('#modelDownloadBtn');
+            const prog = $('#modelProgress');
+            if (btn) btn.disabled = true;
+            try {
+              if (prog) prog.textContent = '准备下载…';
+              await downloadModelFiles(areaId, version, manifest, msg => { if (prog) prog.textContent = msg; });
+              hideModelPrompt();
+              await loadModelFromCacheAndRender(areaId, version, manifest);
+              updateModelUpdateBanner();
+            } catch (err) {
+              if (prog) prog.textContent = '更新失败：' + (err && err.message ? err.message : err) + '，请检查网络后重试。';
+              if (btn) { btn.disabled = false; btn.textContent = '重试更新'; }
+            }
+          });
+        return;
+      }
+      showModelPrompt('下载当前工段模型',
+        `工段：${label}（${areaId}），约 ${(total / 1048576).toFixed(1)} MB。首次使用需联网下载，下载后可离线使用。`,
+        '下载模型', async () => {
           const btn = $('#modelDownloadBtn');
           const prog = $('#modelProgress');
           if (btn) btn.disabled = true;
@@ -5288,8 +5414,7 @@ async function loadModelForView() {
             if (prog) prog.textContent = '下载失败：' + (err && err.message ? err.message : err) + '，请检查网络后重试。';
             if (btn) { btn.disabled = false; btn.textContent = '重试下载'; }
           }
-        }
-      );
+        });
       return;
     }
     await loadModelFromCacheAndRender(areaId, version, manifest);
@@ -5411,6 +5536,12 @@ function buildModelGrid() {
 async function loadModelFromCacheAndRender(areaId, version, manifest) {
   const loading = $('#modelLoading');
   if (loading) loading.hidden = false;
+  try {
+    const prevMf = readLsJson(modelManifestCacheKey(areaId), null);
+    if (!prevMf || String(prevMf.version) !== String(version)) writeLsJson(modelManifestCacheKey(areaId), manifest);
+    modelInstalledVersions[String(areaId)] = String(version);
+    modelInstalledScanned = true;
+  } catch (e) {}
   const pkg = await readModelPackage(areaId, version, manifest);
   const parts = Array.isArray(pkg.partsJson && pkg.partsJson.parts) ? pkg.partsJson.parts : [];
   const links = pkg.linksJson && typeof pkg.linksJson === 'object' ? pkg.linksJson : { mains: {}, marks: {} };
@@ -5922,13 +6053,18 @@ function renderModelSettingsPanel() {
     }
   }
   if (status) {
-    const mf = readLsJson(modelManifestCacheKey(cur), null);
+    const installed = installedVersionForArea(cur);
     const idx = readLsJson(MODEL_INDEX_CACHE_KEY, { areas: [] });
     const info = ((idx && idx.areas) || []).find(a => String(a.id) === cur);
-    if (mf && mf.files) {
-      const total = mf.files.reduce((a, f) => a + (Number(f.size) || 0), 0);
-      let msg = `本地已下载模型：${mf.version || '—'} · 约 ${(total / 1048576).toFixed(1)} MB（实际缓存以浏览器为准）`;
-      if (info && info.version && String(info.version) !== String(mf.version)) msg += `；线上有新版本 ${info.version}`;
+    if (installed) {
+      const mf = readLsJson(modelManifestCacheKey(cur), null);
+      let msg = `本地已下载模型：${installed}`;
+      if (mf && String(mf.version) === installed && mf.files) {
+        const total = mf.files.reduce((a, f) => a + (Number(f.size) || 0), 0);
+        msg += ` · 约 ${(total / 1048576).toFixed(1)} MB（实际缓存以浏览器为准）`;
+      }
+      if (info && info.version && String(info.version) !== installed) msg += `；线上有新版本 ${info.version}`;
+      else if (info && info.version) msg += '；已是最新版本';
       status.textContent = msg;
     } else {
       status.textContent = '还没有下载过该工段模型；首次打开 3D 选件时会联网下载（约 3–5 MB）。';
@@ -5942,12 +6078,12 @@ async function refreshModelSettings(showToast) {
   const idx = await fetchModelIndex(true);
   const cur = modelAreaId();
   const infoArea = (idx.areas || []).find(a => String(a.id) === cur);
-  const mf = readLsJson(modelManifestCacheKey(cur), null);
+  const installed = installedVersionForArea(cur);
   let msg;
   if (!idx.online && !(idx.areas || []).length) msg = '当前离线，无法检查模型更新。';
   else if (!infoArea) msg = '在线列表里没有当前工段，请到设置里重新选择工段。';
-  else if (mf && String(infoArea.version) !== String(mf.version)) msg = `发现新版本 ${infoArea.version}（本地 ${mf.version}），打开 3D 选件时顶部会提示「点此更新」。`;
-  else if (mf) msg = `已是最新版本：${infoArea.version}`;
+  else if (installed && String(infoArea.version) !== installed) msg = `发现新版本 ${infoArea.version}（本地 ${installed}），工程量页和 3D 选件页会提示更新，点一下即可更新模型。`;
+  else if (installed) msg = `已是最新模型版本：${infoArea.version}`;
   else msg = `线上可用模型版本：${infoArea.version}，首次打开 3D 选件时下载。`;
   if (status) status.textContent = msg;
   renderModelSettingsPanel();
@@ -5964,7 +6100,15 @@ async function clearModelCaches() {
     for (const name of names) {
       if (name.startsWith('workload-models-')) { await caches.delete(name); n += 1; }
     }
+    try {
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith('workload-model-manifest-')) localStorage.removeItem(k);
+      }
+    } catch (e) {}
+    modelInstalledVersions = {};
+    modelInstalledScanned = ('caches' in window);
     resetModelViewer();
+    updateModelUpdateBanner();
     toast(n ? `已清除 ${n} 个模型缓存` : '没有已下载的模型缓存');
     renderModelSettingsPanel();
   } catch (e) {
@@ -6039,30 +6183,38 @@ function bindModelEvents() {
     const ids = String(row.dataset.connLocate || '').split(',').map(x => x.trim()).filter(Boolean);
     locateModelConnectorGroup(ids, row.dataset.connKey || '');
   });
-  const updateBanner = $('#modelUpdateBanner');
-  if (updateBanner) updateBanner.addEventListener('click', async () => {
-    if (updateBanner.disabled) return;
-    const areaId = updateBanner.dataset.area || modelAreaId();
-    updateBanner.disabled = true;
+  const runModelUpdate = async (btn) => {
+    if (!btn || btn.disabled) return;
+    const areaId = btn.dataset.area || (mv.open ? (mv.areaId || modelAreaId()) : modelAreaId());
+    const wasOpen = mv.open;
+    btn.disabled = true;
     try {
-      updateBanner.textContent = '正在获取新模型信息…';
+      btn.textContent = '正在获取新模型信息…';
       await fetchModelIndex(true);
       const mfRes = await fetchModelManifest(areaId);
       const manifest = mfRes && mfRes.manifest;
       if (!manifest || !Array.isArray(manifest.files)) throw new Error('无法获取模型信息');
       const version = String(manifest.version || '');
-      await downloadModelFiles(areaId, version, manifest, msg => { updateBanner.textContent = msg; });
-      resetModelViewer();
-      hideModelPrompt(); hideModelToast(); hideModelDialog();
-      await loadModelFromCacheAndRender(areaId, version, manifest);
+      await downloadModelFiles(areaId, version, manifest, msg => { btn.textContent = msg; });
+      if (wasOpen) {
+        resetModelViewer();
+        hideModelPrompt(); hideModelToast(); hideModelDialog();
+        await loadModelFromCacheAndRender(areaId, version, manifest);
+      }
       toast('模型已更新到 ' + version);
+      renderModelSettingsPanel();
+      if (state.view === 'more' && state.moreTab === 'settings') renderModelSettingsPanel();
     } catch (e) {
       toast('模型更新失败：' + (e && e.message ? e.message : e));
     } finally {
-      updateBanner.disabled = false;
+      btn.disabled = false;
       updateModelUpdateBanner();
     }
-  });
+  };
+  const updateBanner = $('#modelUpdateBanner');
+  if (updateBanner) updateBanner.addEventListener('click', () => runModelUpdate(updateBanner));
+  const updateNotice = $('#modelUpdateNotice');
+  if (updateNotice) updateNotice.addEventListener('click', () => runModelUpdate(updateNotice));
 
   const toastUndo = $('#modelUndoBtn');
   if (toastUndo) toastUndo.addEventListener('click', undoModelToast);
@@ -6187,6 +6339,7 @@ function switchModelArea(id) {
   resetModelViewer();
   closeAreaSheet();
   renderModelSettingsPanel();
+  updateModelUpdateBanner();
   refreshTodayUI();
   updateAreaBadge();
   toast('已切换工段：' + v);
@@ -6199,12 +6352,10 @@ function renderAreaSheet() {
   const cached = readLsJson(MODEL_INDEX_CACHE_KEY, { areas: [] });
   let areas = (cached && Array.isArray(cached.areas)) ? cached.areas.slice() : [];
   if (!areas.some(a => String(a.id) === cur)) areas.unshift({ id: cur, name: cur });
-  const mf = readLsJson(modelManifestCacheKey(cur), null);
   list.innerHTML = areas.map(a => {
     const id = String(a.id);
     const isCur = id === cur;
-    const cachedMf = readLsJson(modelManifestCacheKey(id), null);
-    const downloaded = !!(cachedMf && cachedMf.files);
+    const downloaded = !!installedVersionForArea(id);
     const size = Number(a.size) || 0;
     const tags = [];
     if (isCur) tags.push('<span class="ao-tag">当前</span>');
