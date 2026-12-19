@@ -1,4 +1,4 @@
-const VERSION = 'v1.12.2';
+const VERSION = 'v1.13.0';
 const CACHE = 'workload-' + VERSION;
 
 const ASSETS = [
@@ -34,6 +34,10 @@ self.addEventListener('activate', event => {
   );
 });
 
+self.addEventListener('message', event => {
+  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
+});
+
 self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -41,6 +45,9 @@ self.addEventListener('fetch', event => {
   let url;
   try { url = new URL(req.url); } catch (e) { return; }
   if (url.origin !== self.location.origin) return;
+
+  // 版本检查文件永远走网络，不缓存
+  if (url.pathname.endsWith('/version.json') || url.pathname.endsWith('/updates.json')) return;
 
   event.respondWith(
     caches.match(req, { ignoreSearch: true }).then(cached => {

@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.12.2';
+const APP_VERSION = 'v1.13.0';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -53,7 +53,7 @@ const DEFAULT_TEMPLATE = `每日施工日报
 五、明日工作安排
 {plan}`;
 const DEFAULT_TRADES = ['阿工', '起重', '司机'];
-const DEFAULT_UNITS = ['片', '框', '根', '个', '包', '车', '件', '处', '项', '人', '吨', '米', '套'];
+const DEFAULT_UNITS = ['片', '框', '根', '个', '包', '车', '件', '处', '项', '人', '吨', '米', '套', '辆', '台', '组'];
 const DEFAULT_MACHINE_CATALOG = [
   { name: '50t吊车', unit: '辆', hours: 10 },
   { name: '100t吊车', unit: '辆', hours: 10 },
@@ -95,6 +95,15 @@ const TASK_STAGES = [
   { value: 'bolt', label: '螺栓紧固' }
 ];
 const TYPE_ORDER = ['C', 'B', 'H', 'Hb', 'LP', 'Lp', 'V', 'Vb'];
+const DEFAULT_WORKERS = [];
+const DEFAULT_TASK_PRESETS = { area: [], axis: [], desc: [] };
+const TASK_PRESET_KINDS = [
+  { key: 'area', label: '区域' },
+  { key: 'axis', label: '轴线' },
+  { key: 'desc', label: '内容' }
+];
+const UPDATE_IGNORE_KEY = 'workload-update-ignored-v1';
+const TASK_RECENT_KEY = 'workload-task-recent-v1';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -167,6 +176,17 @@ function cleanList(arr) {
   return (Array.isArray(arr) ? arr : []).map(v => String(v || '').trim()).filter(Boolean);
 }
 
+function normalizeWorkers(list) {
+  return [...new Set(cleanList(list))];
+}
+
+function normalizeTaskPresets(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const k of ['area', 'axis', 'desc']) out[k] = [...new Set(cleanList(r[k]))];
+  return out;
+}
+
 function normalizeTaskCatalog(list) {
   const src = Array.isArray(list) && list.length ? list : DEFAULT_TASK_CATALOG;
   return src.map(t => ({
@@ -213,6 +233,8 @@ function normalizeSettings(raw) {
   if (!s.units.length) s.units = [...DEFAULT_UNITS];
   s.machineCatalog = normalizeMachineCatalog(s.machineCatalog);
   s.taskCatalog = normalizeTaskCatalog(s.taskCatalog);
+  s.workerNames = normalizeWorkers(s.workerNames);
+  s.taskPresets = normalizeTaskPresets(s.taskPresets);
   s.currentArea = String(s.currentArea || DEFAULT_MODEL_AREA).trim() || DEFAULT_MODEL_AREA;
   s.theme = s.theme === 'dark' ? 'dark' : 'light';
   s.largeFont = !!s.largeFont;
@@ -228,6 +250,8 @@ function emptyDb() {
       units: [...DEFAULT_UNITS],
       machineCatalog: DEFAULT_MACHINE_CATALOG.map(m => ({ ...m })),
       taskCatalog: DEFAULT_TASK_CATALOG.map(t => ({ ...t })),
+      workerNames: [...DEFAULT_WORKERS],
+      taskPresets: { area: [], axis: [], desc: [] },
       currentArea: DEFAULT_MODEL_AREA,
       theme: 'light',
       largeFont: false
@@ -575,6 +599,7 @@ function manpowerText(m) {
 
 function blankLabor() {
   return {
+    workers: [],
     main: { cn: 0, pk: 0, ag: 0, otPeople: 0, otHours: 0 },
     rig: { cn: 0, pk: 0, ag: 0, otPeople: 0, otHours: 0 }
   };
@@ -587,6 +612,7 @@ function normalizeLabor(l) {
       b[g][k] = num(l && l[g] ? l[g][k] : 0);
     }
   }
+  b.workers = normalizeWorkers(l && l.workers);
   return b;
 }
 
@@ -630,6 +656,7 @@ function laborGroupLine(label, g) {
 function laborText(l) {
   const L = normalizeLabor(l);
   const lines = [];
+  if (L.workers.length) lines.push(`出勤人员：${L.workers.join('、')}`);
   const mainLine = laborGroupLine('主体：', L.main);
   if (mainLine) lines.push(mainLine);
   const rigLine = laborGroupLine('起重：', L.rig);
@@ -1181,6 +1208,32 @@ function setLaborInputs() {
     const v = state.form.labor && state.form.labor[g] ? state.form.labor[g][k] : 0;
     inp.value = v ? v : '';
   });
+  renderLaborWorkers();
+}
+
+function renderLaborWorkers() {
+  const wrap = $('#laborWorkers');
+  const cnt = $('#workersCount');
+  if (!wrap || !state.form) return;
+  const names = normalizeWorkers(db.settings.workerNames);
+  const sel = normalizeWorkers(state.form.labor && state.form.labor.workers);
+  if (cnt) cnt.textContent = names.length ? `已选 ${sel.length}/${names.length}` : '未设置名单';
+  if (!names.length) {
+    wrap.innerHTML = '<span class="hint">未设置名单，点「管理名单」添加</span>';
+    return;
+  }
+  wrap.innerHTML = names.map(n => `<button type="button" class="worker-chip${sel.includes(n) ? ' active' : ''}" data-worker="${esc(n)}" aria-pressed="${sel.includes(n)}">${esc(n)}</button>`).join('');
+}
+
+function toggleWorker(name) {
+  if (!state.form) return;
+  const l = state.form.labor;
+  l.workers = normalizeWorkers(l.workers);
+  const at = l.workers.indexOf(name);
+  if (at >= 0) l.workers.splice(at, 1);
+  else l.workers.push(name);
+  renderLaborWorkers();
+  scheduleDraft();
 }
 
 function updateLaborSummary() {
@@ -1218,6 +1271,54 @@ function renderMachineList() {
   }).join('');
 }
 
+function machineEditorRowHTML(m) {
+  return `<div class="ms-row">
+    <input type="text" data-mname value="${esc(m && m.name ? m.name : '')}" placeholder="名称">
+    <input type="text" data-munit value="${esc(m && m.unit ? m.unit : '台')}" placeholder="单位">
+    <input type="number" inputmode="decimal" min="0" step="0.5" data-mhours value="${m && m.hours ? esc(m.hours) : ''}" placeholder="小时">
+    <button type="button" class="icon-btn" data-mup aria-label="上移">↑</button>
+    <button type="button" class="icon-btn" data-mdown aria-label="下移">↓</button>
+    <button type="button" class="icon-btn" data-mdel2 aria-label="删除">×</button>
+  </div>`;
+}
+
+function renderMachineEditor(wrap, list) {
+  if (!wrap) return;
+  wrap.innerHTML = (list || []).map(machineEditorRowHTML).join('');
+}
+
+function readMachineEditor(wrap) {
+  const out = [];
+  if (!wrap) return out;
+  for (const row of wrap.querySelectorAll('.ms-row')) {
+    const name = String((row.querySelector('[data-mname]') || {}).value || '').trim();
+    if (!name) continue;
+    const unit = String((row.querySelector('[data-munit]') || {}).value || '').trim() || '台';
+    const hours = num((row.querySelector('[data-mhours]') || {}).value);
+    out.push({ name, unit, hours });
+  }
+  return out;
+}
+
+function setupMachineEditorEvents(wrap) {
+  if (!wrap) return;
+  wrap.addEventListener('click', e => {
+    const row = e.target.closest('.ms-row');
+    if (!row) return;
+    if (e.target.closest('[data-mdel2]')) { row.remove(); showSettingsDirty(); return; }
+    if (e.target.closest('[data-mup]')) {
+      const prev = row.previousElementSibling;
+      if (prev) { row.parentNode.insertBefore(row, prev); showSettingsDirty(); }
+      return;
+    }
+    if (e.target.closest('[data-mdown]')) {
+      const next = row.nextElementSibling;
+      if (next) { row.parentNode.insertBefore(next, row); showSettingsDirty(); }
+    }
+  });
+  wrap.addEventListener('input', e => { if (e.target.closest('.ms-row')) showSettingsDirty(); });
+}
+
 function addMachine(name = '', count = 0) {
   if (!state.form) return;
   const def = name ? machineCatalog().find(m => m.name === name) : null;
@@ -1249,6 +1350,38 @@ function unitOptions(selected) {
   return units.map(u => `<option ${selected === u ? 'selected' : ''}>${esc(u)}</option>`).join('');
 }
 
+function taskRecentList(field) {
+  if (!['area', 'axis', 'desc'].includes(field)) return [];
+  const store = readLsJson(TASK_RECENT_KEY, {});
+  return cleanList(store && store[field]);
+}
+
+function noteTaskRecent(field, value) {
+  if (!['area', 'axis', 'desc'].includes(field)) return;
+  const v = String(value || '').trim();
+  if (!v) return;
+  const store = readLsJson(TASK_RECENT_KEY, {});
+  const arr = Array.isArray(store[field]) ? store[field] : [];
+  store[field] = [v, ...arr.filter(x => x !== v)].slice(0, 5);
+  writeLsJson(TASK_RECENT_KEY, store);
+}
+
+function taskFieldPresetList(field, current) {
+  const preset = (db.settings && db.settings.taskPresets && db.settings.taskPresets[field]) || [];
+  const recent = taskRecentList(field);
+  const out = [];
+  const seen = new Set();
+  const add = v => { const x = String(v || '').trim(); if (!x || seen.has(x)) return; seen.add(x); out.push(x); };
+  for (const v of preset) add(v);
+  for (const v of recent) add(v);
+  return out;
+}
+
+function taskPresetOptionsHTML(field, current) {
+  const list = taskFieldPresetList(field, current);
+  return '<option value="">预设</option>' + list.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+}
+
 function taskCardHTML(t, i) {
   const def = taskTypeByKey(t.typeKey);
   const typeOpts = taskCatalog().map(x => `<option value="${esc(x.key)}" ${x.key === t.typeKey ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
@@ -1259,9 +1392,9 @@ function taskCardHTML(t, i) {
       <button type="button" class="icon-btn" data-tdel="${i}" aria-label="删除任务">×</button>
     </div>
     <div class="task-grid">
-      <label><span>区域</span><input type="text" data-tf="area" value="${esc(t.area)}" placeholder="如 PR-12-M3"></label>
-      <label><span>轴线</span><input type="text" data-tf="axis" value="${esc(t.axis)}" placeholder="如 12-13轴"></label>
-      <label class="wide"><span>内容</span><input type="text" data-tf="desc" value="${esc(t.desc)}" placeholder="如 横梁 / 斜撑 / 倒运"></label>
+      <label class="tp-field"><span>区域</span><span class="tp-line"><input type="text" data-tf="area" value="${esc(t.area)}" placeholder="如 PR-12-M3"><select class="tp-select" data-tpreset="area" aria-label="选择区域预设">${taskPresetOptionsHTML('area', t.area)}</select></span></label>
+      <label class="tp-field"><span>轴线</span><span class="tp-line"><input type="text" data-tf="axis" value="${esc(t.axis)}" placeholder="如 12-13轴"><select class="tp-select" data-tpreset="axis" aria-label="选择轴线预设">${taskPresetOptionsHTML('axis', t.axis)}</select></span></label>
+      <label class="wide tp-field"><span>内容</span><span class="tp-line"><input type="text" data-tf="desc" value="${esc(t.desc)}" placeholder="如 横梁 / 斜撑 / 倒运"><select class="tp-select" data-tpreset="desc" aria-label="选择内容预设">${taskPresetOptionsHTML('desc', t.desc)}</select></span></label>
       <label><span>数量</span><input type="number" inputmode="decimal" min="0" step="1" data-tf="qty" value="${t.qty ? esc(t.qty) : ''}" placeholder="0"></label>
       <label><span>单位</span><select data-tf="unit">${unitOptions(t.unit || (def && def.unit) || '件')}</select></label>
       <label><span>人数</span><input type="number" inputmode="numeric" min="0" step="1" data-tf="persons" value="${t.persons ? esc(t.persons) : ''}" placeholder="0"></label>
@@ -1600,6 +1733,7 @@ function clearLaborSection() {
   state.form.labor = blankLabor();
   state.copiedFrom = '';
   setLaborInputs();
+  renderLaborWorkers();
   updateLaborSummary();
   scheduleDraft();
   toast('已清空人工');
@@ -2441,6 +2575,55 @@ function clearAllData() {
 
 /* ================= 设置 ================= */
 
+function showSettingsDirty() {
+  const el = $('#settingsDirtyHint');
+  if (el) el.hidden = false;
+}
+
+function clearSettingsDirty() {
+  const el = $('#settingsDirtyHint');
+  if (el) el.hidden = true;
+}
+
+function workerRowHTML(name) {
+  return `<div class="pe-row" data-pe-row><input type="text" data-worker-input value="${esc(name || '')}" placeholder="姓名"><button type="button" class="icon-btn" data-pe-up aria-label="上移">↑</button><button type="button" class="icon-btn" data-pe-down aria-label="下移">↓</button><button type="button" class="icon-btn" data-pe-del aria-label="删除">×</button></div>`;
+}
+
+function renderWorkerSettingsEditor() {
+  const wrap = $('#workerSettings');
+  if (!wrap) return;
+  const names = normalizeWorkers(db.settings.workerNames);
+  wrap.innerHTML = names.length ? names.map(workerRowHTML).join('') : '<div class="empty-tip">还没有人员，点下方「添加人员」</div>';
+}
+
+function collectWorkerSettings() {
+  const wrap = $('#workerSettings');
+  if (!wrap) return [];
+  return normalizeWorkers($$('[data-worker-input]', wrap).map(i => i.value));
+}
+
+function presetRowHTML(value) {
+  return `<div class="pe-row" data-pe-row><input type="text" data-preset-input value="${esc(value || '')}" placeholder="输入预设值"><button type="button" class="icon-btn" data-pe-up aria-label="上移">↑</button><button type="button" class="icon-btn" data-pe-down aria-label="下移">↓</button><button type="button" class="icon-btn" data-pe-del aria-label="删除">×</button></div>`;
+}
+
+function renderTaskPresetsEditor() {
+  const presets = normalizeTaskPresets(db.settings.taskPresets);
+  for (const { key } of TASK_PRESET_KINDS) {
+    const wrap = $('#taskPreset' + key.charAt(0).toUpperCase() + key.slice(1));
+    if (!wrap) continue;
+    wrap.innerHTML = presets[key].length ? presets[key].map(presetRowHTML).join('') : '<div class="empty-tip">暂无预设，点上方「添加」</div>';
+  }
+}
+
+function collectTaskPresetsFromEditor() {
+  const out = {};
+  for (const { key } of TASK_PRESET_KINDS) {
+    const wrap = $('#taskPreset' + key.charAt(0).toUpperCase() + key.slice(1));
+    out[key] = wrap ? [...new Set($$('[data-preset-input]', wrap).map(i => String(i.value || '').trim()).filter(Boolean))] : [];
+  }
+  return normalizeTaskPresets(out);
+}
+
 function syncSettingsUI() {
   const teamInput = $('#settingsTeam');
   const tplInput = $('#settingsTemplate');
@@ -2448,11 +2631,12 @@ function syncSettingsUI() {
   if (verEl) verEl.textContent = APP_VERSION;
   if (teamInput) teamInput.value = db.settings.team || '';
   if (tplInput) tplInput.value = db.settings.template || DEFAULT_TEMPLATE;
-  const machines = $('#settingsMachines');
-  if (machines) machines.value = machineCatalog().map(m => [m.name, m.unit, m.hours || ''].join(', ')).join('\n');
+  renderMachineEditor($('#machineSettingsRows'), machineCatalog());
   const units = $('#settingsUnits');
   if (units) units.value = (db.settings.units || []).join('、');
   renderTaskCatalogEditor(db.settings.taskCatalog || DEFAULT_TASK_CATALOG);
+  renderWorkerSettingsEditor();
+  renderTaskPresetsEditor();
   applyDisplayPrefs();
   renderModelSettingsPanel();
   updateHeaderTitle();
@@ -2515,6 +2699,7 @@ function saveSettings() {
   db.settings.team = team;
   db.settings.template = template;
   saveDb();
+  clearSettingsDirty();
   syncSettingsUI();
   if (state.form && (!state.form.team || state.form.team === oldTeam) && team !== oldTeam) {
     state.form.team = team;
@@ -2525,13 +2710,16 @@ function saveSettings() {
 }
 
 function saveConfig() {
-  const mcat = parseMachineCatalogText($('#settingsMachines').value);
-  db.settings.machineCatalog = mcat.length ? mcat : DEFAULT_MACHINE_CATALOG.map(m => ({ ...m }));
+  const mcat = readMachineEditor($('#machineSettingsRows'));
+  db.settings.machineCatalog = mcat.length ? normalizeMachineCatalog(mcat) : DEFAULT_MACHINE_CATALOG.map(m => ({ ...m }));
   const units = [...new Set(String($('#settingsUnits').value || '').split(/[，,、\s]+/).map(s => s.trim()).filter(Boolean))];
   db.settings.units = units.length ? units : [...DEFAULT_UNITS];
   const tc = collectTaskCatalogFromEditor();
   db.settings.taskCatalog = tc.length ? tc : DEFAULT_TASK_CATALOG.map(t => ({ ...t }));
+  db.settings.workerNames = collectWorkerSettings();
+  db.settings.taskPresets = collectTaskPresetsFromEditor();
   saveDb();
+  clearSettingsDirty();
   syncSettingsUI();
   refreshTodayUI();
   toast('配置已保存');
@@ -2594,17 +2782,159 @@ async function exportLegacyBackup() {
   }
 }
 
-async function checkForUpdate() {
+let pendingUpdate = null;
+let lastUpdateCheckAt = 0;
+
+function versionNums(v) {
+  return String(v || '').trim().replace(/^v/i, '').split('.').map(x => parseInt(x, 10) || 0);
+}
+
+function isNewerVersion(remote, local) {
+  const a = versionNums(remote);
+  const b = versionNums(local);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] || 0;
+    const y = b[i] || 0;
+    if (x > y) return true;
+    if (x < y) return false;
+  }
+  return false;
+}
+
+async function fetchJsonNoCache(url) {
+  const res = await fetch(url + (url.includes('?') ? '&' : '?') + '_t=' + Date.now(), { cache: 'no-store' });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+
+function updateNotesFromData(data, version) {
+  if (!data) return [];
+  if (Array.isArray(data)) {
+    const hit = data.find(x => x && String(x.version || '') === version);
+    return hit && Array.isArray(hit.notes) ? hit.notes.map(String) : [];
+  }
+  if (Array.isArray(data.notes)) return data.notes.map(String);
+  if (data.notes && Array.isArray(data.notes[version])) return data.notes[version].map(String);
+  if (Array.isArray(data.items)) {
+    const hit = data.items.find(x => x && String(x.version || '') === version);
+    if (!hit) return [];
+    return Array.isArray(hit.notes) ? hit.notes.map(String) : [String(hit.notes || '')].filter(Boolean);
+  }
+  if (data.items && Array.isArray(data.items[version])) return data.items[version].map(String);
+  return [];
+}
+
+function showAppUpdateBanner(version) {
+  const banner = $('#appUpdateBanner');
+  const text = $('#appUpdateText');
+  if (text) text.textContent = `发现新版本 ${version}（当前 ${APP_VERSION}）`;
+  if (banner) banner.hidden = false;
+}
+
+function hideAppUpdateBanner() {
+  const banner = $('#appUpdateBanner');
+  if (banner) banner.hidden = true;
+}
+
+function openUpdateSheet() {
+  if (!pendingUpdate) return;
+  const title = $('#updateSheetTitle');
+  if (title) title.textContent = `更新内容 ${pendingUpdate.version}`;
+  const body = $('#updateNotesBody');
+  if (body) {
+    const notes = Array.isArray(pendingUpdate.notes) ? pendingUpdate.notes : [];
+    body.innerHTML = `<p class="hint">当前版本 ${esc(APP_VERSION)} → 新版本 ${esc(pendingUpdate.version)}</p>` +
+      (notes.length ? `<ul class="update-list">${notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : '<p>发现新版本，建议更新体验最新内容。</p>') +
+      '<p class="hint">点「立即更新」会先保存草稿，只清理页面缓存并刷新；本地数据和已下载的 3D 模型不会丢失。</p>';
+  }
+  const sheet = $('#updateSheet');
+  if (sheet) sheet.hidden = false;
+}
+
+async function checkAppUpdate(opts = {}) {
+  const manual = !!opts.manual;
+  const now = Date.now();
+  if (!manual && now - lastUpdateCheckAt < 15000) return { skipped: true };
+  lastUpdateCheckAt = now;
   const status = $('#versionStatus');
-  if (status) status.textContent = '正在检查更新…';
+  if (manual && status) status.textContent = '正在检查更新…';
+  if (!navigator.onLine) {
+    if (manual) {
+      toast('当前离线，联网后再检查更新');
+      if (status) status.textContent = '离线，联网后再检查更新';
+    }
+    return { online: false, hasUpdate: false };
+  }
+  try {
+    const ver = await fetchJsonNoCache('./version.json');
+    const rv = String((ver && (ver.version || ver.appVersion)) || '').trim();
+    if (!rv) throw new Error('版本信息为空');
+    if (!isNewerVersion(rv, APP_VERSION)) {
+      pendingUpdate = null;
+      hideAppUpdateBanner();
+      if (manual) {
+        if (status) status.textContent = `已是最新版本（${APP_VERSION}）`;
+        toast('已是最新版本');
+      }
+      return { online: true, hasUpdate: false, version: rv };
+    }
+    let notes = [];
+    try {
+      const up = await fetchJsonNoCache('./updates.json');
+      notes = updateNotesFromData(up, rv);
+    } catch (e) { /* 更新说明可不存在 */ }
+    pendingUpdate = { version: rv, notes };
+    const ignored = (() => { try { return localStorage.getItem(UPDATE_IGNORE_KEY) || ''; } catch (e) { return ''; } })();
+    if (manual || ignored !== rv) showAppUpdateBanner(rv);
+    else hideAppUpdateBanner();
+    if (manual) {
+      if (status) status.textContent = `发现新版本 ${rv}（当前 ${APP_VERSION}）`;
+      openUpdateSheet();
+    }
+    return { online: true, hasUpdate: true, version: rv };
+  } catch (e) {
+    if (manual) {
+      const msg = e && e.message ? e.message : String(e);
+      if (status) status.textContent = '检查更新失败：' + msg;
+      toast('检查更新失败，请稍后再试');
+    }
+    return { online: !!navigator.onLine, hasUpdate: false, error: String(e) };
+  }
+}
+
+async function checkForUpdate() {
+  return checkAppUpdate({ manual: true });
+}
+
+async function applyAppUpdate() {
+  try { savingDraftNow(); } catch (e) {}
+  toast('正在更新…');
+  const status = $('#versionStatus');
+  if (status) status.textContent = '正在更新到新版本…';
   try {
     if ('serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.getRegistration();
-      if (reg && reg.update) await reg.update();
+      if (reg) {
+        if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        if (reg.update) await reg.update();
+      }
     }
-  } catch (e) { /* 忽略，继续刷新 */ }
-  if (status) status.textContent = '正在刷新到最新版本…';
-  setTimeout(() => window.location.reload(), 800);
+  } catch (e) { /* 忽略，继续清缓存刷新 */ }
+  try {
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      for (const k of keys) {
+        if (String(k).startsWith('workload-') && !String(k).startsWith('workload-models-')) await caches.delete(k);
+      }
+    }
+  } catch (e) {}
+  try {
+    const url = new URL(location.href);
+    url.searchParams.set('_v', String(Date.now()));
+    location.replace(url.toString());
+  } catch (e) {
+    window.location.reload();
+  }
 }
 
 /* ================= 视图切换 ================= */
@@ -2634,7 +2964,7 @@ function showMoreTab(tab) {
   $$('.more-pane').forEach(p => { p.hidden = p.id !== 'view-' + t; });
   if (t === 'progress') renderProgress();
   if (t === 'data') renderAreas();
-  if (t === 'settings') { syncSettingsUI(); renderModelSettingsPanel(); }
+  if (t === 'settings') { clearSettingsDirty(); syncSettingsUI(); renderModelSettingsPanel(); }
   window.scrollTo({ top: 0, behavior: 'auto' });
 }
 
@@ -7190,6 +7520,188 @@ function bindV110Events() {
   if (gbInst) gbInst.addEventListener('click', () => { if (mv.seqGroupKey) seqGroupMarkInstalled(mv.seqGroupKey); });
 }
 
+function bindV113Events() {
+  const laborWorkers = $('#laborWorkers');
+  if (laborWorkers) laborWorkers.addEventListener('click', e => {
+    const btn = e.target.closest('[data-worker]');
+    if (btn && state.form) toggleWorker(btn.dataset.worker || '');
+  });
+  const workersManage = $('#workersManageBtn');
+  if (workersManage) workersManage.addEventListener('click', () => {
+    showView('more', 'settings');
+    setTimeout(() => {
+      const wrap = $('#workerSettings');
+      if (wrap) wrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  });
+
+  // 机具：快捷项编辑器（设置页 + 机具页弹层共用同一套行）
+  setupMachineEditorEvents($('#machineSettingsRows'));
+  setupMachineEditorEvents($('#machineQuickEditor'));
+  const addMt = $('#addMachineTemplateBtn');
+  if (addMt) addMt.addEventListener('click', () => {
+    const wrap = $('#machineSettingsRows');
+    if (!wrap) return;
+    wrap.insertAdjacentHTML('beforeend', machineEditorRowHTML({ name: '', unit: '台', hours: '' }));
+    showSettingsDirty();
+  });
+  const editQuick = $('#editMachineQuickBtn');
+  if (editQuick) editQuick.addEventListener('click', () => {
+    renderMachineEditor($('#machineQuickEditor'), machineCatalog());
+    openSheet('machineQuickSheet');
+  });
+  const addQuickRow = $('#addMachineQuickRowBtn');
+  if (addQuickRow) addQuickRow.addEventListener('click', () => {
+    const wrap = $('#machineQuickEditor');
+    if (wrap) wrap.insertAdjacentHTML('beforeend', machineEditorRowHTML({ name: '', unit: '台', hours: '' }));
+  });
+  const saveQuick = $('#saveMachineQuickSheetBtn');
+  if (saveQuick) saveQuick.addEventListener('click', () => {
+    const list = readMachineEditor($('#machineQuickEditor'));
+    if (!list.length) { toast('至少保留一个设备'); return; }
+    db.settings.machineCatalog = normalizeMachineCatalog(list);
+    saveDb();
+    syncSettingsUI();
+    renderMachineList();
+    closeSheet('machineQuickSheet');
+    toast('快捷项已保存');
+  });
+  const saveCurrentQuick = $('#saveMachineQuickBtn');
+  if (saveCurrentQuick) saveCurrentQuick.addEventListener('click', () => {
+    if (!state.form || !state.form.machinery.length) { toast('今天还没有机具'); return; }
+    const cat = machineCatalog().map(m => ({ ...m }));
+    let added = 0;
+    for (const m of state.form.machinery) {
+      const name = normalizeMachineName(m.name);
+      if (!name) continue;
+      if (cat.some(x => x.name === name)) continue;
+      cat.push({ name, unit: String(m.unit || '台').trim() || '台', hours: num(m.hours) });
+      added += 1;
+    }
+    if (!added) { toast('当前机具都已在快捷项里'); return; }
+    db.settings.machineCatalog = normalizeMachineCatalog(cat);
+    saveDb();
+    syncSettingsUI();
+    renderMachineList();
+    toast(`已添加 ${added} 个快捷项`);
+  });
+
+  // 设置：人员名单 / 任务预设 / 未保存提示
+  const settingsView = $('#view-settings');
+  if (settingsView) {
+    settingsView.addEventListener('input', e => {
+      if (e.target.closest('#displayCard')) return;
+      showSettingsDirty();
+    });
+    settingsView.addEventListener('change', e => {
+      if (e.target.closest('#displayCard')) return;
+      showSettingsDirty();
+    });
+    settingsView.addEventListener('click', e => {
+      const peDel = e.target.closest('[data-pe-del]');
+      if (peDel) {
+        const row = peDel.closest('[data-pe-row]');
+        if (row) { row.remove(); showSettingsDirty(); }
+        return;
+      }
+      const peUp = e.target.closest('[data-pe-up]');
+      if (peUp) {
+        const row = peUp.closest('[data-pe-row]');
+        if (row && row.previousElementSibling) { row.parentNode.insertBefore(row, row.previousElementSibling); showSettingsDirty(); }
+        return;
+      }
+      const peDown = e.target.closest('[data-pe-down]');
+      if (peDown) {
+        const row = peDown.closest('[data-pe-row]');
+        if (row && row.nextElementSibling) { row.parentNode.insertBefore(row.nextElementSibling, row); showSettingsDirty(); }
+        return;
+      }
+      const tpAdd = e.target.closest('[data-tp-add]');
+      if (tpAdd) {
+        const editor = tpAdd.closest('.tp-editor');
+        const kind = tpAdd.dataset.tpAdd;
+        const wrap = editor ? editor.querySelector('.tp-rows') : null;
+        if (wrap) {
+          if (wrap.querySelector('.empty-tip')) wrap.innerHTML = '';
+          wrap.insertAdjacentHTML('beforeend', presetRowHTML(''));
+          showSettingsDirty();
+        }
+      }
+    });
+  }
+  const addWorker = $('#addWorkerBtn');
+  if (addWorker) addWorker.addEventListener('click', () => {
+    const wrap = $('#workerSettings');
+    if (!wrap) return;
+    if (wrap.querySelector('.empty-tip')) wrap.innerHTML = '';
+    wrap.insertAdjacentHTML('beforeend', workerRowHTML(''));
+    showSettingsDirty();
+  });
+
+  // 任务字段：预设下拉 + 自动记住最近输入
+  const taskList = $('#taskList');
+  if (taskList) {
+    taskList.addEventListener('change', e => {
+      if (!state.form) return;
+      const sel = e.target.closest('[data-tpreset]');
+      if (sel) {
+        const card = sel.closest('.task-card');
+        const idx = Number(card && card.dataset.idx);
+        const t = state.form.tasks[idx];
+        const field = sel.dataset.tpreset;
+        if (t && field) {
+          const val = sel.value;
+          if (val) {
+            t[field] = val;
+            const inp = card.querySelector(`[data-tf="${field}"]`);
+            if (inp) inp.value = val;
+            noteTaskRecent(field, val);
+            updateTaskPreview(idx);
+            renderIssues();
+            renderAutoPlan();
+            scheduleDraft();
+          }
+          sel.value = '';
+        }
+        return;
+      }
+      const tf = e.target.dataset && e.target.dataset.tf;
+      if (tf === 'area' || tf === 'axis' || tf === 'desc') noteTaskRecent(tf, e.target.value);
+    });
+  }
+
+  // 更新提示 / 更新内容
+  const upNow = $('#appUpdateNowBtn');
+  if (upNow) upNow.addEventListener('click', applyAppUpdate);
+  const upNotes = $('#appUpdateNotesBtn');
+  if (upNotes) upNotes.addEventListener('click', openUpdateSheet);
+  const upIgnore = $('#appUpdateIgnoreBtn');
+  if (upIgnore) upIgnore.addEventListener('click', () => {
+    if (pendingUpdate) {
+      try { localStorage.setItem(UPDATE_IGNORE_KEY, pendingUpdate.version); } catch (e) {}
+      toast('已忽略该版本');
+    }
+    hideAppUpdateBanner();
+  });
+  const showNotes = $('#showUpdateNotesBtn');
+  if (showNotes) showNotes.addEventListener('click', async () => {
+    if (pendingUpdate) openUpdateSheet();
+    else await checkAppUpdate({ manual: true });
+  });
+  const usNow = $('#updateSheetNowBtn');
+  if (usNow) usNow.addEventListener('click', applyAppUpdate);
+  const usLater = $('#updateSheetLaterBtn');
+  if (usLater) usLater.addEventListener('click', () => closeSheet('updateSheet'));
+
+  window.addEventListener('online', () => {
+    updateNetBadge();
+    checkAppUpdate({ manual: false });
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') checkAppUpdate({ manual: false });
+  });
+}
+
 function showMoreTabIfNeededForToday() {
   if (state.view === 'more') showView('today');
 }
@@ -7203,6 +7715,7 @@ function init() {
   bindV18Events();
   bindV19Events();
   bindV110Events();
+  bindV113Events();
   initKeyboardGuard();
   applyDisplayPrefs();
   syncSettingsUI();
@@ -7211,6 +7724,7 @@ function init() {
   showView('today');
   registerSW();
   preloadModelIndex();
+  setTimeout(() => checkAppUpdate({ manual: false }), 1200);
 }
 
 init();
