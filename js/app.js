@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.12.1';
+const APP_VERSION = 'v1.12.2';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -5185,43 +5185,63 @@ function undoInstalledPart(partId) {
 function computeModelLeakItems() {
   const form = state.form;
   if (!form) return [];
-  const todayIds = new Set((form.parts || []).map(p => String(p.id)));
+  const todayIds = new Set((form.parts || []).filter(p => p && p.id && !p.installed).map(p => String(p.id)));
+  const green = mv.green || new Map();
   const ignored = new Set((form.ignored || []).map(String));
   const seenMain = new Set();
+  const activeMains = [];
+  const addMain = m => {
+    if (!m || !m.selectable) return;
+    const id = String(m.id);
+    if (seenMain.has(id)) return;
+    if (!(green.has(id) || todayIds.has(id))) return;
+    seenMain.add(id);
+    activeMains.push(m);
+  };
+  for (const ent of (form.parts || [])) addMain(mv.partsById.get(String(ent.id)));
+  for (const id of green.keys()) addMain(mv.partsById.get(String(id)));
   const groups = new Map();
-  for (const ent of (form.parts || [])) {
-    if (!ent || !ent.id) continue;
-    const m = mv.partsById.get(String(ent.id));
-    if (!m || !m.selectable) continue;
-    if (seenMain.has(String(m.id))) continue;
-    seenMain.add(String(m.id));
-    const ownerMark = m.mark || m.spec || '主件';
-    const missing = missingConnectorsFor(m, todayIds, mv.green, ignored);
-    for (const c of missing) {
-      const cid = String(c.id || c.partId || '');
-      if (!cid) continue;
-      if (!connectorOwnersInstalled(cid, todayIds, mv.green)) continue;
-      const qty = Math.max(1, Math.round(Number(c.qty) || 1));
-      const key = [ownerMark, c.kind || '', c.spec || '', qty].join('|');
-      if (!groups.has(key)) {
-        groups.set(key, {
-          key, kind: c.kind || 'plate', spec: c.spec || '', mark: c.mark || '', qty,
-          length: c.length || c.len || 0, owners: [ownerMark], ownerIds: [String(m.id)],
-          mainId: String(m.id), ids: [], groupCount: 0
-        });
+  const seenConn = new Set();
+  for (const m of activeMains) {
+    for (const c of linksForMain(mv, m.id, m.mark)) {
+      const cid = String((c && c.partId) || '');
+      if (!cid || seenConn.has(cid)) continue;
+      const cp = mv.partsById.get(cid);
+      if (!cp) continue;
+      seenConn.add(cid);
+      if (green.has(cid) || todayIds.has(cid) || ignored.has(cid)) continue;
+      if (!connectorOwnersInstalled(cid, todayIds, green)) continue;
+      const kind = c.kind || cp.kind || 'plate';
+      const spec = c.spec || cp.spec || '';
+      const mark = c.mark || cp.mark || '';
+      const qty = Math.max(1, Math.round(Number(c.qty) || Number(cp.qty) || 1));
+      const key = [kind, spec, mark, qty].join('|');
+      let g = groups.get(key);
+      if (!g) {
+        g = { key, kind, spec, mark, qty, length: Number(cp.length) || 0, owners: [], ownerIds: [], mainId: '', ids: [], groupCount: 0 };
+        groups.set(key, g);
       }
-      const g = groups.get(key);
       if (!g.ids.includes(cid)) { g.ids.push(cid); g.groupCount += 1; }
-      if (!g.ownerIds.includes(String(m.id))) g.ownerIds.push(String(m.id));
+      if (!g.length) g.length = Number(cp.length) || 0;
+      const owners = ownerMainsForConnector(cid);
+      for (const oid of owners) {
+        const op = mv.partsById.get(String(oid));
+        if (!op || !op.selectable) continue;
+        const id = String(op.id);
+        if (!g.ownerIds.includes(id)) g.ownerIds.push(id);
+        const olabel = op.mark || op.spec || '主件';
+        if (!g.owners.includes(olabel)) g.owners.push(olabel);
+        if (!g.mainId || todayIds.has(id)) g.mainId = id;
+      }
     }
   }
   const kindOrder = { plate: 0, angle: 1, bolt: 2 };
   return [...groups.values()].sort((a, b) => {
-    const ao = a.owners[0] || '', bo = b.owners[0] || '';
-    if (ao !== bo) return ao.localeCompare(bo, 'zh');
     const ak = kindOrder[a.kind] ?? 9, bk = kindOrder[b.kind] ?? 9;
     if (ak !== bk) return ak - bk;
-    return String(a.spec || '').localeCompare(String(b.spec || ''), 'zh');
+    const sc = String(a.spec || '').localeCompare(String(b.spec || ''), 'zh');
+    if (sc) return sc;
+    return String(a.owners[0] || '').localeCompare(String(b.owners[0] || ''), 'zh');
   });
 }
 
@@ -5241,11 +5261,16 @@ function openModelLeakPanel() {
   if (!state.form || !mv.loaded) return;
   const items = computeModelLeakItems();
   if (!items.length) {
-    const mains = (state.form.parts || []).filter(e => {
+    const active = new Set();
+    for (const e of (state.form.parts || [])) {
       const p = mv.partsById.get(String(e.id));
-      return p && p.selectable;
-    }).length;
-    toast(mains ? '没有可补的小件（连接件要它连接的主件都已安装才算漏）' : '今天还没有加入主件，先点选主件加入今日');
+      if (p && p.selectable) active.add(String(p.id));
+    }
+    for (const id of (mv.green || new Map()).keys()) {
+      const p = mv.partsById.get(String(id));
+      if (p && p.selectable) active.add(String(p.id));
+    }
+    toast(active.size ? '没有待补小件（已装/今日主件的配套连接件都已计入或忽略）' : '还没有已装或今日选中的主件');
     return;
   }
   if (mv.seqPick || mv.seqGroupKey) exitSeqMode();
@@ -5286,7 +5311,7 @@ function renderLeakPanel() {
   if (toggle) toggle.textContent = lk.collapsed ? '展开' : '收起';
   const title = $('#leakTitle');
   const stats = leakStats(lk.items);
-  if (title) title.textContent = '自动补漏：今天的主件还缺小件';
+  if (title) title.textContent = '待补小件（已装 / 今日主件）';
   const count = $('#leakCount');
   if (count) count.textContent = `共 ${stats.rows} 项 / ${fmtNum(stats.total)} 件`;
   const all = $('#leakAll');
@@ -6293,6 +6318,20 @@ function ensureSeqGroups() {
 function seqGroupStats(g) {
   const st = { mains: g.mains.length, conns: g.connIds.length, rest: 0, today: 0, green: 0, addCount: 0, installCount: 0 };
   const addSet = new Set(), installSet = new Set();
+  const groupMainIds = new Set(g.mains.map(m => String(m.id)));
+  const ownersOk = (cid, allowToday) => {
+    const owners = ownerMainsForConnector(cid);
+    if (!owners.length) return false;
+    for (const oid of owners) {
+      const op = mv.partsById.get(String(oid));
+      if (!op) continue;
+      const id = String(op.id);
+      const stt = modelPartState(id);
+      if (stt === 'green' || groupMainIds.has(id) || (allowToday && stt === 'today')) continue;
+      return false;
+    }
+    return true;
+  };
   for (const m of g.mains) {
     const s = modelPartState(m.id);
     if (s === 'green') st.green++; else if (s === 'today') st.today++; else st.rest++;
@@ -6307,8 +6346,8 @@ function seqGroupStats(g) {
     if (modelPartState(main.id) === 'green') continue;
     for (const e of seqConnectorEntriesOfMain(main)) {
       const cst = modelPartState(e.cid);
-      if (cst === 'rest') addSet.add('c:' + e.cid);
-      if (cst !== 'green') installSet.add('c:' + e.cid);
+      if (cst === 'rest' && ownersOk(e.cid, true)) addSet.add('c:' + e.cid);
+      if (cst !== 'green' && ownersOk(e.cid, false)) installSet.add('c:' + e.cid);
     }
   }
   st.addCount = addSet.size;
@@ -6481,6 +6520,19 @@ function seqGroupAddToToday(key) {
   const g = groups.find(x => x.key === String(key));
   if (!g) return false;
   const snapshot = takeSelectionSnapshot();
+  const groupMainIds = new Set(g.mains.map(m => String(m.id)));
+  const ownersOk = (cid) => {
+    const owners = ownerMainsForConnector(cid);
+    if (!owners.length) return false;
+    for (const oid of owners) {
+      const op = mv.partsById.get(String(oid));
+      if (!op) continue;
+      const id = String(op.id);
+      if (mv.green.has(id) || mv.todayIds.has(id) || groupMainIds.has(id)) continue;
+      return false;
+    }
+    return true;
+  };
   let addedMain = 0, addedConn = 0;
   const seenConn = new Set();
   for (const main of g.mains) {
@@ -6494,7 +6546,9 @@ function seqGroupAddToToday(key) {
       seenConn.add(e.cid);
       const cst = modelPartState(e.cid);
       if (cst === 'green' || cst === 'today') continue;
-      const cp = mv.partsById.get(e.cid) || {};
+      if (!ownersOk(e.cid)) continue;
+      const cp = mv.partsById.get(e.cid);
+      if (!cp) continue;
       const ok = addPartEntry({
         id: e.cid,
         mark: cp.mark || e.c.mark || '',
@@ -6523,6 +6577,19 @@ function seqGroupMarkInstalled(key) {
   const groups = ensureSeqGroups();
   const g = groups.find(x => x.key === String(key));
   if (!g) return false;
+  const groupMainIds = new Set(g.mains.map(m => String(m.id)));
+  const ownersOk = (cid) => {
+    const owners = ownerMainsForConnector(cid);
+    if (!owners.length) return false;
+    for (const oid of owners) {
+      const op = mv.partsById.get(String(oid));
+      if (!op) continue;
+      const id = String(op.id);
+      if (mv.green.has(id) || groupMainIds.has(id)) continue;
+      return false;
+    }
+    return true;
+  };
   const toMark = new Map();
   for (const main of g.mains) {
     const mst = modelPartState(main.id);
@@ -6531,7 +6598,10 @@ function seqGroupMarkInstalled(key) {
     for (const e of seqConnectorEntriesOfMain(main)) {
       if (toMark.has(e.cid)) continue;
       if (modelPartState(e.cid) === 'green') continue;
-      toMark.set(e.cid, { part: mv.partsById.get(e.cid), via: String(main.id) });
+      if (!ownersOk(e.cid)) continue;
+      const cp = mv.partsById.get(e.cid);
+      if (!cp) continue;
+      toMark.set(e.cid, { part: cp, via: String(main.id) });
     }
   }
   if (!toMark.size) { toast(`${g.name} 没有需要标已装的构件`); return false; }
@@ -6663,13 +6733,27 @@ function detailConnectorsHTML(part) {
   if (!groups.length) return '<div class="hint">该主件没有配套连接件/螺栓。</div>';
   return '<div class="detail-parts">' + groups.map(g => {
     let green = 0, today = 0;
-    for (const id of g.ids) { if (mv.green.has(String(id))) green += 1; else if (mv.todayIds.has(String(id))) today += 1; }
+    const greenIds = [];
+    for (const id of g.ids) {
+      const sid = String(id);
+      if (mv.green.has(sid)) { green += 1; greenIds.push(sid); }
+      else if (mv.todayIds.has(sid)) today += 1;
+    }
     const rest = g.ids.length - green - today;
-    const status = rest > 0 ? '未装' : (today > 0 ? '今日已选' : '已装');
-    return `<button type="button" class="mcp-row" data-detail-conn="${esc(g.key)}">
-      <span class="mcp-name">${esc(leakItemLabel({ kind: g.kind, spec: g.spec, mark: g.mark, qty: g.qty }))}</span>
-      <span class="mcp-tag">${status}</span>
-    </button>`;
+    const status = rest > 0 ? (green + today > 0 ? `已装${green}·今日${today}·待装${rest}` : '未装') : (today > 0 ? '今日已选' : '已装');
+    const undos = greenIds.map((cid, i) => {
+      const cp = mv.partsById.get(cid) || {};
+      const nm = cp.mark || cp.spec || cid;
+      const tag = greenIds.length > 1 ? ` (${i + 1})` : '';
+      return `<button type="button" class="btn mini danger ghost mcp-undo-btn" data-detail-conn-undo="${esc(cid)}">撤销 ${esc(nm)}${tag}</button>`;
+    }).join('');
+    return `<div class="mcp-row detail-conn-row">
+      <button type="button" class="mcp-main-btn" data-detail-conn="${esc(g.key)}">
+        <span class="mcp-name">${esc(leakItemLabel({ kind: g.kind, spec: g.spec, mark: g.mark, qty: g.qty }))}</span>
+        <span class="mcp-tag">${status}</span>
+      </button>
+      ${undos ? '<span class="mcp-undolist">' + undos + '</span>' : ''}
+    </div>`;
   }).join('') + '</div>';
 }
 
@@ -6977,6 +7061,14 @@ function bindV19Events() {
       const id = loc.dataset.detailLocate || mv.detailPartId;
       if (mv.detailPartId) closePartDetail();
       if (id) { selectModelPart(id); focusModelPart(id); }
+      return;
+    }
+    const connUndo = e.target.closest('[data-detail-conn-undo]');
+    if (connUndo) {
+      const cid = connUndo.dataset.detailConnUndo || '';
+      if (cid && undoInstalledPart(cid)) {
+        if (mv.detailPartId) openPartDetail(mv.detailPartId);
+      }
       return;
     }
     const conn = e.target.closest('[data-detail-conn]');

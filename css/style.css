@@ -1092,3 +1092,9 @@ html[data-theme="dark"] .seq-tab.active{background:#2a8f7d;border-color:#2a8f7d;
   #seqSheet .sheet{max-height:70vh}
   .group-bar{width:400px;left:auto;right:12px;bottom:12px}
 }
+
+/* ===== v1.12.2：详情页连接件单件撤销 ===== */
+.mcp-row.detail-conn-row { flex-wrap: wrap; align-items: stretch; }
+.mcp-main-btn { display: flex; flex: 1 1 160px; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mcp-undolist { display: flex; flex-wrap: wrap; gap: 4px; flex-basis: 100%; }
+.mcp-undo-btn { min-height: 0; padding: 4px 8px; font-size: 11px; }

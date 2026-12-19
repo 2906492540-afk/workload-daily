@@ -1,8 +1,8 @@
 {
  "area": "PR-12-M3",
  "name": "PR-12-M3 钢结构",
- "version": "20261217",
- "generated": "2026-12-17T20:53:22",
+ "version": "20261219",
+ "generated": "2026-12-19T09:40:19",
  "partsCount": 2766,
  "files": [
   {
@@ -12,8 +12,8 @@
   },
   {
    "url": "./links.json",
-   "size": 639407,
-   "sha256": "f19fba778a5e487338e695c609a075439e5236cff944c59d9f1389f60998ac6f"
+   "size": 713893,
+   "sha256": "c43165afcf36ad7d59a1ba44d32b6cc32fcc1fe0f76d2e4efc3527fa74c7c473"
   },
   {
    "url": "./model.glb",
