@@ -2,10 +2,18 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.14.1';
+const APP_VERSION = 'v1.14.2';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
+// 地面轴网：按安装图 PDF 的轴线尺寸固定（单位 mm，与模型坐标一致）；未配置的工段仍按柱轴线推算
+const MODEL_GRID_LAYOUTS = {
+  'PR-12-M1': { nums: [['01', -32000], ['02', -26000], ['03', -20000], ['04', -14000]], lets: [['A', 15000], ['B', 21000]] },
+  'PR-12-M2': { nums: [['05', 0], ['06', 6000], ['07', 12000], ['08', 18000], ['09', 24000], ['10', 30000], ['11', 36000], ['12', 42000]], lets: [['A', 15000], ['B', 21000]] },
+  'PR-12-M3': { nums: [['13', 0], ['14', 6000], ['15', 12000], ['16', 18000], ['17', 24000], ['18', 30000], ['19', 36000]], lets: [['A', 0], ['B', 3800], ['C', 9800]] },
+  'PR-12-M4': { nums: [['20', 0], ['21', 6000], ['22', 12000], ['23', 18000], ['24', 24000], ['25', 30000], ['26', 36000], ['27', 42000]], lets: [['A', 0], ['B', 6000], ['C', 10410], ['D', 13010]] },
+  'PR-12-M5': { nums: [['28', 0], ['29', 6000], ['30', 12000], ['31', 18000], ['32', 24000], ['33', 30000], ['34', 36000]], lets: [['A', -30000], ['B', -24000]] },
+};
 const OLD_DEFAULT_TEMPLATE = `【{team}队施工日报】{date}
 一、人工：{labor}
 二、机具：{machinery}
@@ -4685,7 +4693,7 @@ function computeModelBounds() {
   }
   if (!Number.isFinite(b[0]) || !Number.isFinite(b[3])) b = [0, 0, 0, 1000, 1000, 1000];
   // 把地面轴网（含轴号圆圈）也纳入取景范围，保证默认视角看得到全部轴号
-  const gd = (typeof modelGridData === 'function') ? modelGridData(mv.parts) : null;
+  const gd = (typeof modelGridData === 'function') ? modelGridData(mv.parts, mv.areaId) : null;
   if (gd) {
     const pad = (gd.size || 800) * 0.55;
     for (const ln of gd.lines) {
@@ -5424,40 +5432,54 @@ async function loadModelForView() {
   }
 }
 
-function modelGridData(parts) {
-  // 从柱的轴线文字反推地面轴网：A/B/C... 为 X 向轴线，05/06... 为 Y 向轴线
-  const numVals = new Map(), letVals = new Map();
+function modelGridData(parts, areaId) {
+  // 地面轴网：优先按安装图 PDF 的轴网坐标（MODEL_GRID_LAYOUTS）；
+  // 没有配置的工段再从柱的轴线文字反推（A/B/C... 为 X 向轴线，05/06... 为 Y 向轴线）。
+  const pList = parts || [];
   let minZ = Infinity;
-  for (const p of (parts || [])) {
+  for (const p of pList) {
     if (Array.isArray(p.bbox) && p.bbox.length === 6) {
       const z0 = Number(p.bbox[2]);
       if (Number.isFinite(z0)) minZ = Math.min(minZ, z0);
     }
-    if (p.kind !== 'column') continue;
-    const ax = String(p.axis || '');
-    const nm = ax.match(/(\d+)\s*轴/);
-    const lm = ax.match(/([A-Za-z])\s*轴/);
-    if (!nm || !lm) continue;
-    const pos = p.pos || [];
-    const x = Number(pos[0]), y = Number(pos[1]);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    const nk = String(nm[1]);
-    if (!numVals.has(nk)) numVals.set(nk, []);
-    numVals.get(nk).push(y);
-    const lk = lm[1].toUpperCase();
-    if (!letVals.has(lk)) letVals.set(lk, []);
-    letVals.get(lk).push(x);
   }
-  if (!numVals.size || !letVals.size) return null;
-  const med = arr => {
-    const a = arr.slice().sort((x, y) => x - y);
-    const m = Math.floor(a.length / 2);
-    return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
-  };
-  const nums = [...numVals.entries()].map(([label, vals]) => ({ label, pos: med(vals) }))
-    .sort((a, b) => Number(a.label) - Number(b.label));
-  const lets = [...letVals.entries()].map(([label, vals]) => ({ label, pos: med(vals) }))
-    .sort((a, b) => a.pos - b.pos);
+  const areaKey = String(areaId || (typeof mv !== 'undefined' && mv ? mv.areaId : '') || '').trim();
+  const layout = MODEL_GRID_LAYOUTS[areaKey];
+  let nums, lets;
+  if (layout && layout.nums.length && layout.lets.length) {
+    nums = layout.nums.map(([label, pos]) => ({ label: String(label), pos: Number(pos) }))
+      .sort((a, b) => Number(a.label) - Number(b.label));
+    lets = layout.lets.map(([label, pos]) => ({ label: String(label), pos: Number(pos) }))
+      .sort((a, b) => a.pos - b.pos);
+  } else {
+    const numVals = new Map(), letVals = new Map();
+    for (const p of pList) {
+      if (p.kind !== 'column') continue;
+      const ax = String(p.axis || '');
+      const nm = ax.match(/(\d+)\s*轴/);
+      const lm = ax.match(/([A-Za-z])\s*轴/);
+      if (!nm || !lm) continue;
+      const pos = p.pos || [];
+      const x = Number(pos[0]), y = Number(pos[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      const nk = String(nm[1]);
+      if (!numVals.has(nk)) numVals.set(nk, []);
+      numVals.get(nk).push(y);
+      const lk = lm[1].toUpperCase();
+      if (!letVals.has(lk)) letVals.set(lk, []);
+      letVals.get(lk).push(x);
+    }
+    if (!numVals.size || !letVals.size) return null;
+    const med = arr => {
+      const a = arr.slice().sort((x, y) => x - y);
+      const m = Math.floor(a.length / 2);
+      return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+    };
+    nums = [...numVals.entries()].map(([label, vals]) => ({ label, pos: med(vals) }))
+      .sort((a, b) => Number(a.label) - Number(b.label));
+    lets = [...letVals.entries()].map(([label, vals]) => ({ label, pos: med(vals) }))
+      .sort((a, b) => a.pos - b.pos);
+  }
   const minX = Math.min(...lets.map(o => o.pos)), maxX = Math.max(...lets.map(o => o.pos));
   const minY = Math.min(...nums.map(o => o.pos)), maxY = Math.max(...nums.map(o => o.pos));
   const span = Math.max(maxX - minX, maxY - minY, 3000);
@@ -5508,7 +5530,7 @@ function buildModelGrid() {
     try { mv.scene.remove(mv.gridGroup); } catch (e) {}
     mv.gridGroup = null;
   }
-  const data = modelGridData(mv.parts);
+  const data = modelGridData(mv.parts, mv.areaId);
   if (!data) return;
   const group = new TH.Group();
   group.name = 'modelGrid';
