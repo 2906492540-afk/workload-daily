@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.11.0';
+const APP_VERSION = 'v1.12.0';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -178,13 +178,28 @@ function normalizeTaskCatalog(list) {
   })).filter(t => t.name);
 }
 
+function normalizeMachineName(name) {
+  const s = String(name || '').trim();
+  // 旧版快捷按钮里叉车没有吨位，统一补成 5t叉车
+  if (s === '叉车') return '5t叉车';
+  return s;
+}
+
 function normalizeMachineCatalog(list) {
   const src = Array.isArray(list) && list.length ? list : DEFAULT_MACHINE_CATALOG;
-  return src.map(m => ({
-    name: String((m && m.name) || '').trim(),
-    unit: String((m && m.unit) || '辆').trim(),
-    hours: num(m && m.hours)
-  })).filter(m => m.name);
+  const out = [];
+  const seen = new Set();
+  for (const m of src) {
+    const name = normalizeMachineName(m && m.name);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    out.push({
+      name,
+      unit: String((m && m.unit) || '辆').trim(),
+      hours: num(m && m.hours)
+    });
+  }
+  return out;
 }
 
 function normalizeSettings(raw) {
@@ -652,7 +667,7 @@ function legacyLaborToManpower(l) {
 
 function normalizeMachinery(list) {
   return (Array.isArray(list) ? list : []).map(m => ({
-    name: String((m && m.name) || '').trim(),
+    name: normalizeMachineName(m && m.name),
     count: m && m.count != null ? num(m.count) : num(m && m.qty),
     unit: String((m && m.unit) || '辆').trim() || '辆',
     hours: num(m && m.hours)
@@ -1309,7 +1324,7 @@ function issueLinesForForm(f) {
 }
 
 function issueLinesForRecord(rec) {
-  return issueLinesForForm({ tasks: rec.tasks || [], areaStatus: rec.areaStatus || {} });
+  return issueLinesForForm({ tasks: rec.tasks || [], areaStatus: rec.areaStatus || {}, manualIssues: rec.manualIssues || [] });
 }
 
 function planTextForReport(rec) {
@@ -1760,7 +1775,7 @@ function generateFromForm() {
   }
   const rec = formToRecord();
   const lt = laborTotals(rec.labor);
-  if (!rec.works.length && !rec.tasks.length && !rec.machinery.length && !Object.keys(rec.areaStatus).length && !(rec.parts || []).length && lt.people === 0 && !rec.plan) {
+  if (!rec.works.length && !rec.tasks.length && !rec.machinery.length && !Object.keys(rec.areaStatus).length && !(rec.parts || []).length && lt.people === 0 && !rec.plan && !normalizeManualIssues(rec.manualIssues).length) {
     toast('还没有填写任何内容');
     return;
   }
@@ -3614,6 +3629,7 @@ const mv = {
   renderer: null,
   mesh: null,
   colors: null,
+  gridGroup: null,
   facePart: null,
   fullIndex: null,
   fullFacePart: null,
@@ -4028,7 +4044,10 @@ function resetModelViewer() {
         if (o.geometry && o.geometry.dispose) o.geometry.dispose();
         if (o.material) {
           const mats = Array.isArray(o.material) ? o.material : [o.material];
-          for (const m of mats) if (m && m.dispose) m.dispose();
+          for (const m of mats) {
+            if (m && m.map && m.map.dispose) { try { m.map.dispose(); } catch (e) {} }
+            if (m && m.dispose) m.dispose();
+          }
         }
       });
     } catch (e) {}
@@ -4048,7 +4067,7 @@ function resetModelViewer() {
   mv.center = null; mv.target = null; mv.bounds = null; mv.radius = 0; mv.baseRadius = 0;
   mv.areaId = ''; mv.version = ''; mv.manifest = null;
   mv.miss = null; mv.toastSnapshot = null;
-  mv.cardConnFocus = ''; mv.lastCardId = ''; mv.dirArrow = null;
+  mv.cardConnFocus = ''; mv.lastCardId = ''; mv.dirArrow = null; mv.gridGroup = null;
   mv.selectionBox = null; mv.filterRest = false; mv.legendMode = '';
   mv.seqPick = false; mv.seqGroupKey = ''; mv.seqHighlightIds = null;
   mv.seqGroups = null; mv.seqGroupByKey = null; mv.seqPartGroup = null; mv.seqTab = 'frame';
@@ -4071,6 +4090,19 @@ function computeModelBounds() {
     }
   }
   if (!Number.isFinite(b[0]) || !Number.isFinite(b[3])) b = [0, 0, 0, 1000, 1000, 1000];
+  // 把地面轴网（含轴号圆圈）也纳入取景范围，保证默认视角看得到全部轴号
+  const gd = (typeof modelGridData === 'function') ? modelGridData(mv.parts) : null;
+  if (gd) {
+    const pad = (gd.size || 800) * 0.55;
+    for (const ln of gd.lines) {
+      b[0] = Math.min(b[0], ln.x1, ln.x2); b[3] = Math.max(b[3], ln.x1, ln.x2);
+      b[1] = Math.min(b[1], ln.y1, ln.y2); b[4] = Math.max(b[4], ln.y1, ln.y2);
+    }
+    for (const lb of gd.labels) {
+      b[0] = Math.min(b[0], lb.x - pad); b[3] = Math.max(b[3], lb.x + pad);
+      b[1] = Math.min(b[1], lb.y - pad); b[4] = Math.max(b[4], lb.y + pad);
+    }
+  }
   mv.bounds = b;
   const dx = b[3] - b[0], dy = b[4] - b[1], dz = b[5] - b[2];
   const diag = Math.sqrt(dx * dx + dy * dy + dz * dz) || 10000;
@@ -4078,6 +4110,25 @@ function computeModelBounds() {
   mv.target = mv.center.clone();
   mv.baseRadius = diag * 1.15;
   mv.radius = mv.baseRadius;
+}
+
+function computeModelFitRadius() {
+  if (!mv.bounds || !mv.camera || !mv.center) return (mv.baseRadius || 10000);
+  const a = mv.camera.aspect || 1;
+  const vHalf = (mv.camera.fov * Math.PI / 180) / 2;
+  const tanV = Math.tan(vHalf), tanH = tanV * a;
+  const b = mv.bounds, tx = mv.center.x, ty = mv.center.y, tz = mv.center.z;
+  const cosT = Math.cos(mv.theta || 0), sinT = Math.sin(mv.theta || 0);
+  const cosP = Math.cos(mv.phi || 0), sinP = Math.sin(mv.phi || 0);
+  let maxH = 0, maxV = 0;
+  for (const x of [b[0], b[3]]) for (const y of [b[1], b[4]]) for (const z of [b[2], b[5]]) {
+    const dx = x - tx, dy = y - ty, dz = z - tz;
+    const h = Math.abs(dx * cosT + dy * sinT);
+    const v = Math.abs(-sinP * sinT * dx + sinP * cosT * dy + cosP * dz);
+    if (h > maxH) maxH = h;
+    if (v > maxV) maxV = v;
+  }
+  return Math.max(maxH / Math.max(tanH, 1e-4), maxV / Math.max(tanV, 1e-4), 500) * 1.08;
 }
 
 function updateModelCamera() {
@@ -4101,10 +4152,16 @@ function resizeModelCanvas() {
   const canvas = mv.renderer.domElement;
   const w = canvas.clientWidth || window.innerWidth || 360;
   const h = canvas.clientHeight || Math.max(240, (window.innerHeight || 640) - 60);
-  if (canvas.width !== w || canvas.height !== h) {
+  const aspect = w / Math.max(1, h);
+  if (canvas.width !== w || canvas.height !== h || Math.abs(mv.camera.aspect - aspect) > 1e-4) {
     mv.renderer.setSize(w, h, false);
-    mv.camera.aspect = w / Math.max(1, h);
+    mv.camera.aspect = aspect;
     mv.camera.updateProjectionMatrix();
+    if (mv.center && mv.baseRadius > 0) {
+      const keepRatio = mv.radius > 0 ? mv.radius / mv.baseRadius : 1;
+      mv.baseRadius = computeModelFitRadius();
+      mv.radius = mv.baseRadius * keepRatio;
+    }
   }
 }
 
@@ -4120,6 +4177,7 @@ function setModelView(name) {
   if (name === 'top') { mv.theta = 0; mv.phi = Math.PI / 2 - 0.02; }
   else if (name === 'front') { mv.theta = 0; mv.phi = 0.03; }
   else { mv.theta = Math.PI / 4; mv.phi = Math.PI / 6; }
+  mv.baseRadius = computeModelFitRadius();
   mv.radius = mv.baseRadius;
   renderModel();
 }
@@ -4750,6 +4808,115 @@ async function loadModelForView() {
   }
 }
 
+function modelGridData(parts) {
+  // 从柱的轴线文字反推地面轴网：A/B/C... 为 X 向轴线，05/06... 为 Y 向轴线
+  const numVals = new Map(), letVals = new Map();
+  let minZ = Infinity;
+  for (const p of (parts || [])) {
+    if (Array.isArray(p.bbox) && p.bbox.length === 6) {
+      const z0 = Number(p.bbox[2]);
+      if (Number.isFinite(z0)) minZ = Math.min(minZ, z0);
+    }
+    if (p.kind !== 'column') continue;
+    const ax = String(p.axis || '');
+    const nm = ax.match(/(\d+)\s*轴/);
+    const lm = ax.match(/([A-Za-z])\s*轴/);
+    if (!nm || !lm) continue;
+    const pos = p.pos || [];
+    const x = Number(pos[0]), y = Number(pos[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const nk = String(nm[1]);
+    if (!numVals.has(nk)) numVals.set(nk, []);
+    numVals.get(nk).push(y);
+    const lk = lm[1].toUpperCase();
+    if (!letVals.has(lk)) letVals.set(lk, []);
+    letVals.get(lk).push(x);
+  }
+  if (!numVals.size || !letVals.size) return null;
+  const med = arr => {
+    const a = arr.slice().sort((x, y) => x - y);
+    const m = Math.floor(a.length / 2);
+    return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+  };
+  const nums = [...numVals.entries()].map(([label, vals]) => ({ label, pos: med(vals) }))
+    .sort((a, b) => Number(a.label) - Number(b.label));
+  const lets = [...letVals.entries()].map(([label, vals]) => ({ label, pos: med(vals) }))
+    .sort((a, b) => a.pos - b.pos);
+  const minX = Math.min(...lets.map(o => o.pos)), maxX = Math.max(...lets.map(o => o.pos));
+  const minY = Math.min(...nums.map(o => o.pos)), maxY = Math.max(...nums.map(o => o.pos));
+  const span = Math.max(maxX - minX, maxY - minY, 3000);
+  const margin = Math.max(1200, Math.min(4000, span * 0.08));
+  const labelOff = Math.max(450, margin * 0.35);
+  const size = Math.max(650, Math.min(1600, span * 0.03));
+  const z = (Number.isFinite(minZ) ? minZ : 0) - 10;
+  const lines = [], labels = [];
+  for (const n of nums) {
+    lines.push({ kind: 'num', label: n.label, x1: minX - margin, y1: n.pos, x2: maxX + margin, y2: n.pos });
+    labels.push({ kind: 'num', text: n.label, x: minX - margin - labelOff, y: n.pos });
+  }
+  for (const l of lets) {
+    lines.push({ kind: 'let', label: l.label, x1: l.pos, y1: minY - margin, x2: l.pos, y2: maxY + margin });
+    labels.push({ kind: 'let', text: l.label, x: l.pos, y: minY - margin - labelOff });
+  }
+  return { z, size, lines, labels, numCount: nums.length, letCount: lets.length };
+}
+
+function modelGridLabelTexture(text) {
+  const TH = window.THREE;
+  const cv = document.createElement('canvas');
+  cv.width = 128; cv.height = 128;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, 128, 128);
+  ctx.beginPath();
+  ctx.arc(64, 64, 50, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255,255,255,0.94)';
+  ctx.fill();
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = '#0f6b5c';
+  ctx.stroke();
+  ctx.fillStyle = '#17231f';
+  ctx.font = 'bold 52px "Arial", "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(text || ''), 64, 66);
+  const tex = new TH.CanvasTexture(cv);
+  tex.minFilter = TH.LinearFilter;
+  tex.magFilter = TH.LinearFilter;
+  return tex;
+}
+
+function buildModelGrid() {
+  const TH = window.THREE;
+  if (!TH || !mv.scene) return;
+  if (mv.gridGroup) {
+    try { mv.scene.remove(mv.gridGroup); } catch (e) {}
+    mv.gridGroup = null;
+  }
+  const data = modelGridData(mv.parts);
+  if (!data) return;
+  const group = new TH.Group();
+  group.name = 'modelGrid';
+  const verts = [];
+  for (const ln of data.lines) {
+    verts.push(ln.x1, ln.y1, data.z, ln.x2, ln.y2, data.z);
+  }
+  const geo = new TH.BufferGeometry();
+  geo.setAttribute('position', new TH.BufferAttribute(new Float32Array(verts), 3));
+  const mat = new TH.LineBasicMaterial({ color: 0x6f8aa0, transparent: true, opacity: 0.9, depthWrite: false });
+  group.add(new TH.LineSegments(geo, mat));
+  for (const lb of data.labels) {
+    const tex = modelGridLabelTexture(lb.text);
+    const sm = new TH.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false });
+    const sp = new TH.Sprite(sm);
+    sp.position.set(lb.x, lb.y, data.z + 5);
+    sp.scale.set(data.size, data.size, 1);
+    sp.renderOrder = 500;
+    group.add(sp);
+  }
+  mv.scene.add(group);
+  mv.gridGroup = group;
+}
+
 async function loadModelFromCacheAndRender(areaId, version, manifest) {
   const loading = $('#modelLoading');
   if (loading) loading.hidden = false;
@@ -4804,7 +4971,9 @@ async function loadModelFromCacheAndRender(areaId, version, manifest) {
   mv.selectedId = null;
   mv.recentIds = loadModelRecentIds(areaId).filter(rid => mv.partsById.has(rid) && mv.partsById.get(rid).selectable);
   renderModelRecent();
+  resizeModelCanvas();
   computeModelBounds();
+  buildModelGrid();
   setModelView('iso');
   mv.loaded = true;
   mv.filterRest = false;
@@ -4818,7 +4987,6 @@ async function loadModelFromCacheAndRender(areaId, version, manifest) {
   hideModelPrompt();
   bindModelCanvasEventsOnce();
   syncModelSelectionState();
-  resizeModelCanvas();
   renderModel();
   updateModelUpdateBanner();
 }
