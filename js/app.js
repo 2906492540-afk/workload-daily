@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.12.0';
+const APP_VERSION = 'v1.12.1';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -4511,11 +4511,8 @@ function selectPartByTap(clientX, clientY) {
       selectModelPart(pid);
       return;
     }
+    // 今日已选的黄色主件：点选只选中查看，不自动移出；要移出请点卡片上的「移出今日」按钮
     if (mv.todayIds.has(pid)) {
-      // 再次点击今日已选的黄色主件＝直接移出今日（可点提示条「撤销」恢复）
-      if (removeTodayPartByTap(part)) {
-        showModelPickHint(`已移出今日：${part.mark || part.spec || '主件'}（再点可重新加入）`);
-      }
       selectModelPart(pid);
       return;
     }
