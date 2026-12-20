@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.17.2';
+const APP_VERSION = 'v1.18.0';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
@@ -2032,6 +2032,7 @@ function generateFromForm() {
   else db.records.push(rec);
   delete db.drafts[rec.date];
   saveDb();
+  cloudAfterLocalSave();
 
   const savedDate = rec.date;
   const backToToday = savedDate !== isoDate();
@@ -3642,6 +3643,8 @@ function updateNetBadge() {
     el.textContent = '已离线 · 仍可使用';
     el.classList.add('offline');
   }
+  updateCloudPill();
+  if (navigator.onLine && cloudConfigured()) cloudAutoSync({ silent: true });
 }
 
 function initKeyboardGuard() {
@@ -8240,6 +8243,516 @@ function showMoreTabIfNeededForToday() {
 /* ================= 启动 ================= */
 
 
+
+/* ================= v1.18.0 云端同步（Cloudflare Worker + D1） ================= */
+const CLOUD_CFG_KEY = 'workload-cloud-v1';
+const CLOUD_UPLOADED_KEY = 'workload-cloud-uploaded-v1';
+const CLOUD_DEVICE_KEY = 'workload-cloud-device-v1';
+let cloudSyncing = false;
+let cloudResyncQueued = false;
+let cloudLastError = '';
+
+function cloudNormalizeUrl(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
+  return s.replace(/\/+$/, '');
+}
+
+function normalizeCloudCfg(c) {
+  const o = c && typeof c === 'object' ? c : {};
+  return {
+    url: cloudNormalizeUrl(o.url),
+    teamCode: String(o.teamCode || '').trim(),
+    adminPassword: String(o.adminPassword || ''),
+    cfgUpdatedAt: String(o.cfgUpdatedAt || ''),
+    lastSyncAt: String(o.lastSyncAt || '')
+  };
+}
+
+function cloudCfg() {
+  try { return normalizeCloudCfg(JSON.parse(localStorage.getItem(CLOUD_CFG_KEY) || '{}')); }
+  catch (e) { return normalizeCloudCfg({}); }
+}
+
+function saveCloudCfg(c) {
+  try { localStorage.setItem(CLOUD_CFG_KEY, JSON.stringify(normalizeCloudCfg(c))); } catch (e) {}
+  updateCloudPill();
+}
+
+function cloudConfigured(c) {
+  c = c || cloudCfg();
+  return !!(c.url && c.teamCode);
+}
+
+function cloudDeviceId() {
+  let id = '';
+  try { id = localStorage.getItem(CLOUD_DEVICE_KEY) || ''; } catch (e) {}
+  if (!id) {
+    id = 'dev-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    try { localStorage.setItem(CLOUD_DEVICE_KEY, id); } catch (e) {}
+  }
+  return id;
+}
+
+function cloudTeamKey() {
+  const c = cloudCfg();
+  return c.url + '|' + c.teamCode;
+}
+
+function cloudUploadedAll() {
+  try {
+    const o = JSON.parse(localStorage.getItem(CLOUD_UPLOADED_KEY) || '{}');
+    return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
+  } catch (e) { return {}; }
+}
+
+function cloudUploadedMap() {
+  const all = cloudUploadedAll();
+  const k = cloudTeamKey();
+  if (!all[k] || typeof all[k] !== 'object' || Array.isArray(all[k])) all[k] = {};
+  return all[k];
+}
+
+function saveCloudUploadedMap(map) {
+  const all = cloudUploadedAll();
+  all[cloudTeamKey()] = map;
+  try { localStorage.setItem(CLOUD_UPLOADED_KEY, JSON.stringify(all)); } catch (e) {}
+}
+
+function cloudRecordStamp(rec) {
+  const n = Number(rec && rec.updatedAt);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function cloudPendingRecords() {
+  if (!cloudConfigured()) return [];
+  const map = cloudUploadedMap();
+  return db.records.filter(r => {
+    if (!r || !r.id || !/^\d{4}-\d{2}-\d{2}$/.test(String(r.date || ''))) return false;
+    const up = Number(map[r.id] || 0);
+    return !up || cloudRecordStamp(r) > up;
+  });
+}
+
+async function cloudApi(path, opts) {
+  opts = opts || {};
+  const c = opts.cfg || cloudCfg();
+  if (!c.url) throw new Error('请先填写云端地址');
+  const headers = { 'Accept': 'application/json' };
+  headers['X-Team-Code'] = encodeURIComponent(c.teamCode || '');
+  if (opts.withAdmin) {
+    if (!c.adminPassword) throw new Error('请先填写云端管理口令');
+    headers['X-Admin-Password'] = encodeURIComponent(c.adminPassword);
+  }
+  let body;
+  if (opts.body !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(opts.body); }
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, typeof opts.timeout === 'number' ? opts.timeout : 15000) : null;
+  let res;
+  try {
+    res = await fetch(c.url + path, { method: opts.method || 'GET', headers, body, cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+  } catch (e) {
+    if (timer) clearTimeout(timer);
+    throw new Error('连接不上云端，请检查网络和云端地址');
+  }
+  if (timer) clearTimeout(timer);
+  let data = null;
+  const text = await res.text();
+  try { data = text ? JSON.parse(text) : {}; } catch (e) { data = {}; }
+  if (!res.ok || (data && data.ok === false)) {
+    const msg = (data && (data.error || data.message)) || ('云端返回错误（' + res.status + '）');
+    const err = new Error(msg);
+    err.status = res.status;
+    err.code = data && data.code;
+    throw err;
+  }
+  return data;
+}
+
+function cloudSetStatus(msg, kind) {
+  const el = $('#cloudStatus');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.style.color = kind === 'err' ? '#b3261e' : (kind === 'ok' ? 'var(--brand)' : '');
+}
+
+function fmtCloudTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function updateCloudPill() {
+  const el = $('#cloudPill');
+  if (!el) return;
+  const c = cloudCfg();
+  el.classList.remove('pending', 'synced', 'busy');
+  if (!cloudConfigured(c)) { el.textContent = '云同步'; el.title = '云端同步未设置，点这里设置'; return; }
+  if (cloudSyncing) { el.textContent = '云·同步中'; el.classList.add('busy'); el.title = '正在同步'; return; }
+  if (cloudLastError) { el.textContent = '云·失败'; el.title = cloudLastError; return; }
+  const pending = cloudPendingRecords().length;
+  if (!navigator.onLine) {
+    el.textContent = pending ? ('云·待传' + pending) : '云·离线';
+    el.classList.add('pending');
+  } else if (pending > 0) {
+    el.textContent = '云·待传' + pending;
+    el.classList.add('pending');
+  } else {
+    el.textContent = '云·已同步';
+    el.classList.add('synced');
+  }
+  el.title = '点击打开云端同步';
+}
+
+function cloudBuildConfigPayload() {
+  const st = db.settings;
+  return {
+    schema: 1,
+    appVersion: APP_VERSION,
+    team: st.team,
+    template: st.template,
+    units: st.units,
+    machineCatalog: st.machineCatalog,
+    taskCatalog: st.taskCatalog,
+    workerNames: st.workerNames,
+    taskPresets: st.taskPresets,
+    presetRev: st.presetRev
+  };
+}
+
+function cloudApplyConfig(config, updatedAt) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return false;
+  const keys = ['team', 'template', 'units', 'machineCatalog', 'taskCatalog', 'workerNames', 'taskPresets', 'presetRev'];
+  const patch = {};
+  for (const k of keys) if (config[k] !== undefined) patch[k] = config[k];
+  const merged = Object.assign({}, db.settings, patch, {
+    theme: db.settings.theme, largeFont: db.settings.largeFont, currentArea: db.settings.currentArea
+  });
+  db.settings = normalizeSettings(merged);
+  saveDb();
+  if (state.form && !state.dirty) state.form.team = db.settings.team;
+  syncSettingsUI();
+  applyDisplayPrefs();
+  updateHeaderTitle();
+  try { if (typeof renderLaborWorkers === 'function') renderLaborWorkers(); } catch (e) {}
+  const c = cloudCfg();
+  c.cfgUpdatedAt = String(updatedAt || '');
+  saveCloudCfg(c);
+  return true;
+}
+
+async function cloudPullConfigWorker() {
+  const res = await cloudApi('/api/config');
+  const c = cloudCfg();
+  if (res.config && res.updatedAt && res.updatedAt !== c.cfgUpdatedAt) {
+    cloudApplyConfig(res.config, res.updatedAt);
+    return true;
+  }
+  if (res.config && !c.cfgUpdatedAt) { cloudApplyConfig(res.config, res.updatedAt || ''); return true; }
+  return false;
+}
+
+async function cloudUploadPending(manual) {
+  if (!cloudConfigured()) {
+    if (manual) throw new Error('请先填写云端地址和团队码');
+    return { uploaded: 0, total: 0 };
+  }
+  const pending = cloudPendingRecords();
+  if (!pending.length) return { uploaded: 0, total: 0 };
+  const map = cloudUploadedMap();
+  let uploaded = 0;
+  for (let i = 0; i < pending.length; i += 20) {
+    const chunk = pending.slice(i, i + 20);
+    const records = chunk.map(r => ({ id: r.id, date: r.date, updatedAt: cloudRecordStamp(r), payload: r }));
+    await cloudApi('/api/submit', { method: 'POST', body: { deviceId: cloudDeviceId(), records } });
+    for (const r of chunk) map[r.id] = cloudRecordStamp(r);
+    saveCloudUploadedMap(map);
+    uploaded += chunk.length;
+  }
+  const c = cloudCfg();
+  c.lastSyncAt = new Date().toISOString();
+  saveCloudCfg(c);
+  return { uploaded, total: pending.length };
+}
+
+async function cloudAutoSync(opts) {
+  opts = opts || {};
+  if (!cloudConfigured()) { updateCloudPill(); return { ok: false, error: '未配置云端同步' }; }
+  if (cloudSyncing) { cloudResyncQueued = true; return { ok: false, queued: true }; }
+  if (!navigator.onLine) { updateCloudPill(); return { ok: false, error: '当前离线，日报已存本机，联网后会自动上传' }; }
+  cloudSyncing = true;
+  cloudLastError = '';
+  updateCloudPill();
+  let uploaded = 0, total = 0, changedConfig = false, cfgError = '';
+  try {
+    if (IS_WORKER) {
+      try { changedConfig = await cloudPullConfigWorker(); }
+      catch (e) { cfgError = e.message || '云端配置拉取失败'; }
+    }
+    const r = await cloudUploadPending(false);
+    uploaded = r.uploaded; total = r.total;
+    const c = cloudCfg();
+    c.lastSyncAt = new Date().toISOString();
+    saveCloudCfg(c);
+    if (changedConfig && !opts.silent) toast('云端配置已自动更新');
+  } catch (e) {
+    cloudLastError = e.message || '同步失败';
+  } finally {
+    cloudSyncing = false;
+    updateCloudPill();
+  }
+  if (cloudResyncQueued) {
+    cloudResyncQueued = false;
+    setTimeout(() => { cloudAutoSync({ silent: true }); }, 300);
+  }
+  return { ok: !cloudLastError, uploaded, total, changedConfig, cfgError, error: cloudLastError };
+}
+
+function cloudAfterLocalSave() {
+  try {
+    updateCloudPill();
+    if (cloudConfigured() && navigator.onLine) cloudAutoSync({ silent: true });
+  } catch (e) {}
+}
+
+async function cloudSaveWorkerFromForm() {
+  const url = cloudNormalizeUrl((($('#cloudUrl') || {}).value) || '');
+  const team = String((($('#cloudTeam') || {}).value) || '').trim();
+  if (!url) throw new Error('请填写云端地址');
+  if (!team) throw new Error('请填写团队码');
+  const old = cloudCfg();
+  const same = old.url === url && old.teamCode === team;
+  const next = normalizeCloudCfg({
+    url, teamCode: team, adminPassword: old.adminPassword,
+    cfgUpdatedAt: same ? old.cfgUpdatedAt : '', lastSyncAt: same ? old.lastSyncAt : ''
+  });
+  const chk = await cloudApi('/api/team/check', { method: 'POST', body: { teamCode: team }, cfg: next });
+  saveCloudCfg(next);
+  return chk;
+}
+
+async function cloudSaveAdminFromForm() {
+  const url = cloudNormalizeUrl((($('#cloudUrl') || {}).value) || '');
+  const team = String((($('#cloudTeam') || {}).value) || '').trim();
+  const pass = String((($('#cloudAdminPass') || {}).value) || '');
+  if (!url) throw new Error('请填写云端地址');
+  if (!team) throw new Error('请填写团队码');
+  if (!pass) throw new Error('请填写云端管理口令');
+  const old = cloudCfg();
+  const same = old.url === url && old.teamCode === team;
+  const next = normalizeCloudCfg({
+    url, teamCode: team, adminPassword: pass,
+    cfgUpdatedAt: same ? old.cfgUpdatedAt : '', lastSyncAt: same ? old.lastSyncAt : ''
+  });
+  const chk = await cloudApi('/api/admin/login', { method: 'POST', withAdmin: true, cfg: next });
+  saveCloudCfg(next);
+  return chk;
+}
+
+async function cloudPullConfigNow(useAdmin) {
+  const res = await cloudApi('/api/config', { withAdmin: !!useAdmin });
+  if (!res.config) return false;
+  cloudApplyConfig(res.config, res.updatedAt || '');
+  return true;
+}
+
+function cloudMergeRecords(records) {
+  let added = 0, updated = 0, skipped = 0;
+  const list = Array.isArray(records) ? records : [];
+  for (const item of list) {
+    const remote = item && item.payload;
+    if (!remote || typeof remote !== 'object' || !remote.id || !/^\d{4}-\d{2}-\d{2}$/.test(String(remote.date || ''))) { skipped++; continue; }
+    const idx = db.records.findIndex(r => r.id === remote.id);
+    if (idx < 0) { db.records.push(remote); added++; continue; }
+    const lu = cloudRecordStamp(db.records[idx]);
+    const ru = cloudRecordStamp(remote);
+    if (ru > lu) { db.records[idx] = remote; updated++; } else skipped++;
+  }
+  if (added || updated) {
+    saveDb();
+    try {
+      if (state.view === 'more' && state.moreTab === 'progress' && typeof renderProgress === 'function') renderProgress();
+    } catch (e) {}
+  }
+  return { added, updated, skipped };
+}
+
+function cloudWorkerJoinLink() {
+  const c = cloudCfg();
+  const base = location.href.split('?')[0].split('#')[0].replace(/[^/]*$/, 'index.html');
+  const u = new URL(base);
+  u.searchParams.set('cloud', c.url);
+  u.searchParams.set('team', c.teamCode);
+  return u.href;
+}
+
+function openCloudSheet() {
+  const c = cloudCfg();
+  const u = $('#cloudUrl'); if (u) u.value = c.url;
+  const t = $('#cloudTeam'); if (t) t.value = c.teamCode;
+  const p = $('#cloudAdminPass'); if (p) p.value = c.adminPassword || '';
+  const passField = $('#cloudPassField'); if (passField) passField.hidden = IS_WORKER;
+  const adminBox = $('#cloudAdminOps'); if (adminBox) adminBox.hidden = IS_WORKER;
+  const title = $('#cloudSheetTitle'); if (title) title.textContent = IS_WORKER ? '云端同步（工人端）' : '云端同步（管理端）';
+  const hint = $('#cloudSheetHint');
+  if (hint) hint.textContent = IS_WORKER
+    ? '向管理员要「云端地址」和「团队码」，点保存并加入。以后每天保存日报会自动上传；离线时先存本机，联网后自动补传。'
+    : '首次使用先「创建云端队伍」；之后可下发当前配置到云端（工人手机联网后自动更新），或拉取云端日报并合并到本机；云端只存日报和配置，不存 3D 模型。';
+  const saveBtn = $('#cloudSaveBtn'); if (saveBtn) saveBtn.textContent = IS_WORKER ? '保存并加入' : '保存并连接';
+  const syncBtn = $('#cloudSyncBtn'); if (syncBtn) syncBtn.textContent = IS_WORKER ? '立即同步' : '上传本机日报';
+  if (!cloudConfigured(c)) cloudSetStatus('尚未配置云端同步', '');
+  else if (c.lastSyncAt) cloudSetStatus('上次同步：' + fmtCloudTime(c.lastSyncAt), '');
+  else cloudSetStatus('已填写，尚未同步', '');
+  updateCloudPill();
+  openSheet('cloudSheet');
+}
+
+function cloudInitFromUrl() {
+  if (!IS_WORKER) return false;
+  let sp;
+  try { sp = new URLSearchParams(location.search || ''); } catch (e) { return false; }
+  const cloud = sp.get('cloud') || '';
+  const team = sp.get('team') || '';
+  if (!cloud && !team) return false;
+  const old = cloudCfg();
+  const next = normalizeCloudCfg({
+    url: cloud || old.url,
+    teamCode: team || old.teamCode,
+    adminPassword: old.adminPassword,
+    cfgUpdatedAt: old.cfgUpdatedAt,
+    lastSyncAt: old.lastSyncAt
+  });
+  saveCloudCfg(next);
+  try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
+  openCloudSheet();
+  cloudSetStatus('管理员邀请你加入「' + (team || next.teamCode || '') + '」，点「保存并加入」完成。', '');
+  return true;
+}
+
+function initCloudUi() {
+  updateCloudPill();
+  const invited = cloudInitFromUrl();
+  if (!invited && cloudConfigured() && navigator.onLine) setTimeout(updateCloudPill, 250);
+}
+
+async function cloudRunButton(btn, fn) {
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
+  try { await fn(); }
+  catch (e) {
+    const msg = (e && e.message) ? e.message : '操作失败';
+    cloudSetStatus(msg, 'err');
+    toast(msg);
+  }
+  finally { if (btn) btn.disabled = false; updateCloudPill(); }
+}
+
+function bindCloudEvents() {
+  const pill = $('#cloudPill');
+  if (pill) pill.addEventListener('click', openCloudSheet);
+
+  const saveBtn = $('#cloudSaveBtn');
+  if (saveBtn) saveBtn.addEventListener('click', () => cloudRunButton(saveBtn, async () => {
+    if (IS_WORKER) {
+      const chk = await cloudSaveWorkerFromForm();
+      cloudSetStatus('已连接：' + (chk.teamName || cloudCfg().teamCode), 'ok');
+      toast('已加入：' + (chk.teamName || '队伍'));
+      await cloudAutoSync({ silent: true });
+      const left = cloudPendingRecords().length;
+      cloudSetStatus('已连接：' + (chk.teamName || cloudCfg().teamCode) + (left ? '（待传 ' + left + ' 条，联网后自动上传）' : '（日报已同步）'), 'ok');
+    } else {
+      const chk = await cloudSaveAdminFromForm();
+      cloudSetStatus('连接成功：' + (chk.teamName || cloudCfg().teamCode), 'ok');
+      toast('云端连接成功');
+      await cloudAutoSync({ silent: true });
+    }
+  }));
+
+  const syncBtn = $('#cloudSyncBtn');
+  if (syncBtn) syncBtn.addEventListener('click', () => cloudRunButton(syncBtn, async () => {
+    const r = await cloudAutoSync({ manual: true });
+    if (r.queued) { cloudSetStatus('正在同步，请稍候…', ''); return; }
+    if (!r.ok) { cloudSetStatus('同步失败：' + (r.error || ''), 'err'); toast('同步失败：' + (r.error || '')); return; }
+    let msg = r.uploaded ? ('已上传本机日报 ' + r.uploaded + ' 条') : '云端已是最新，没有待传日报';
+    if (r.changedConfig) msg += '；云端配置已自动更新';
+    if (r.cfgError) msg += '；配置拉取失败：' + r.cfgError;
+    cloudSetStatus(msg, r.cfgError ? '' : 'ok');
+    toast(msg);
+  }));
+
+  const clearBtn = $('#cloudClearBtn');
+  if (clearBtn) clearBtn.addEventListener('click', () => cloudRunButton(clearBtn, async () => {
+    saveCloudCfg(normalizeCloudCfg({}));
+    cloudLastError = '';
+    const u = $('#cloudUrl'); if (u) u.value = '';
+    const t = $('#cloudTeam'); if (t) t.value = '';
+    const p = $('#cloudAdminPass'); if (p) p.value = '';
+    cloudSetStatus('已断开云端连接（本机数据保留）', '');
+    toast('已断开云端连接');
+    updateCloudPill();
+  }));
+
+  const initBtn = $('#cloudInitBtn');
+  if (initBtn) initBtn.addEventListener('click', () => cloudRunButton(initBtn, async () => {
+    const url = cloudNormalizeUrl((($('#cloudUrl') || {}).value) || '');
+    const team = String((($('#cloudTeam') || {}).value) || '').trim();
+    const pass = String((($('#cloudAdminPass') || {}).value) || '');
+    if (!url) throw new Error('请填写云端地址');
+    if (!team) throw new Error('请填写团队码');
+    if (!pass) throw new Error('请填写云端管理口令');
+    const cfg = normalizeCloudCfg({ url, teamCode: team, adminPassword: pass });
+    const res = await cloudApi('/api/admin/init', {
+      method: 'POST', withAdmin: true, cfg,
+      body: { teamCode: team, adminPassword: pass, teamName: (db.settings.team || team) + '队' }
+    });
+    saveCloudCfg(cfg);
+    cloudSetStatus('已创建云端队伍：' + (res.teamName || team), 'ok');
+    toast('云端队伍创建成功');
+  }));
+
+  const pushBtn = $('#cloudPushConfigBtn');
+  if (pushBtn) pushBtn.addEventListener('click', () => cloudRunButton(pushBtn, async () => {
+    if (!cloudConfigured()) throw new Error('请先填写云端地址和团队码，并保存连接');
+    if (!cloudCfg().adminPassword) throw new Error('请先填写云端管理口令，并保存连接');
+    const res = await cloudApi('/api/config', { method: 'PUT', withAdmin: true, body: { config: cloudBuildConfigPayload() } });
+    const c = cloudCfg();
+    c.cfgUpdatedAt = res.updatedAt || '';
+    saveCloudCfg(c);
+    cloudSetStatus('当前配置已下发到云端（其他手机联网后会自动更新）', 'ok');
+    toast('配置已下发到云端');
+  }));
+
+  const pullCfgBtn = $('#cloudPullConfigBtn');
+  if (pullCfgBtn) pullCfgBtn.addEventListener('click', () => cloudRunButton(pullCfgBtn, async () => {
+    if (!cloudConfigured()) throw new Error('请先填写云端地址和团队码，并保存连接');
+    const ok = await cloudPullConfigNow(true);
+    if (ok) { cloudSetStatus('已拉取并应用云端配置', 'ok'); toast('云端配置已更新'); }
+    else { cloudSetStatus('云端还没有保存过配置', ''); toast('云端暂无配置'); }
+  }));
+
+  const pullRecBtn = $('#cloudPullRecordsBtn');
+  if (pullRecBtn) pullRecBtn.addEventListener('click', () => cloudRunButton(pullRecBtn, async () => {
+    if (!cloudConfigured()) throw new Error('请先填写云端地址和团队码，并保存连接');
+    if (!cloudCfg().adminPassword) throw new Error('请先填写云端管理口令，并保存连接');
+    const res = await cloudApi('/api/records', { method: 'GET', withAdmin: true });
+    const m = cloudMergeRecords(res.records || []);
+    cloudSetStatus('云端日报 ' + (res.count || 0) + ' 条：新增 ' + m.added + '、更新 ' + m.updated + '、跳过 ' + m.skipped + '（本地较新或重复）', 'ok');
+    toast('已拉取云端日报：新增 ' + m.added + '，更新 ' + m.updated);
+  }));
+
+  const linkBtn = $('#cloudCopyLinkBtn');
+  if (linkBtn) linkBtn.addEventListener('click', () => cloudRunButton(linkBtn, async () => {
+    if (!cloudConfigured()) throw new Error('请先填写云端地址和团队码，并保存连接');
+    const link = cloudWorkerJoinLink();
+    const ok = await copyText(link);
+    cloudSetStatus(ok ? ('已复制工人加入链接：' + link) : ('复制失败，请手动复制：' + link), ok ? 'ok' : 'err');
+    toast(ok ? '已复制工人加入链接' : '复制失败，请手动复制');
+  }));
+}
+
 /* ================= v1.17.0 工人端 / 管理端 ================= */
 function applyRoleUi() {
   document.body.classList.add(IS_WORKER ? 'role-worker' : 'role-admin');
@@ -8322,12 +8835,14 @@ function init() {
   bindV110Events();
   bindV113Events();
   bindV115Events();
+  bindCloudEvents();
   initKeyboardGuard();
   applyDisplayPrefs();
   syncSettingsUI();
   updateNetBadge();
   loadToday(isoDate());
   showView('today');
+  initCloudUi();
   registerSW();
   preloadModelIndex();
   setTimeout(() => checkAppUpdate({ manual: false }), 1200);

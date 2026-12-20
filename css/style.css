@@ -1296,3 +1296,18 @@ body.admin-locked { overflow: hidden; }
 [data-theme="dark"] .admin-gate-card { background: #1c2623; color: #e8efec; }
 [data-theme="dark"] .ag-field input { background: #24302c; border-color: #3b4a45; color: #e8efec; }
 [data-theme="dark"] .ag-sub, [data-theme="dark"] .ag-hint { color: #9fb0aa; }
+
+/* ===== v1.18.0 云端同步 ===== */
+.appbar-pills { display: flex; align-items: center; gap: 4px; justify-content: flex-end; flex-wrap: wrap; }
+.cloud-pill { cursor: pointer; font-family: inherit; line-height: 1.25; color: #fff; }
+.cloud-pill.pending { background: #fff3cd; color: #7a4b00; border-color: transparent; }
+.cloud-pill.synced { background: rgba(255,255,255,.92); color: #0b5a4c; font-weight: 700; border-color: transparent; }
+.cloud-pill.busy { opacity: .75; }
+#cloudSheet .sheet { max-height: 88vh; overflow-y: auto; }
+.cloud-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.cloud-actions .btn { width: 100%; }
+.cloud-clear { margin-top: 10px; width: 100%; }
+#cloudStatus { word-break: break-all; }
+
+/* v1.18.0: ensure hidden cloud fields/ops really hide (label.field display:flex would override [hidden]) */
+#cloudSheet [hidden] { display: none !important; }

@@ -1,0 +1,15 @@
+name = "workload-cloud"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# 部署时把 database_id 换成自己 D1 库的 ID（wrangler d1 create workload-cloud 会打印）
+[[d1_databases]]
+binding = "DB"
+database_name = "workload-cloud"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+[vars]
+# 留 * 表示允许任意网页跨域调用；上线后建议改成 GitHub Pages 的源：
+# ALLOWED_ORIGINS = "https://2906492540-afk.github.io"
+ALLOWED_ORIGINS = "*"
