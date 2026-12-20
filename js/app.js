@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.17.1';
+const APP_VERSION = 'v1.17.2';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';

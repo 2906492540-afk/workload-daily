@@ -1,4 +1,4 @@
-const VERSION = 'v1.17.1';
+const VERSION = 'v1.17.2';
 const CACHE = 'workload-' + VERSION;
 
 const ASSETS = [
@@ -6,6 +6,7 @@ const ASSETS = [
   './index.html',
   './admin.html',
   './manifest.webmanifest',
+  './admin-manifest.webmanifest',
   './css/style.css',
   './js/app.js',
   './js/pdf-parse.js',
