@@ -1,6 +1,10 @@
--- 606队施工日报 云端 D1 schema
--- 部署前执行： wrangler d1 execute workload-cloud --file=./schema.sql --remote
--- 本地开发执行： wrangler d1 execute workload-cloud --file=./schema.sql --local
+-- 606队施工日报 云端 D1 schema（v1.20.0：待审队列 + 唯一正式版本 formal_records）
+-- 新库部署： wrangler d1 execute workload-cloud --file=./schema.sql --remote
+-- 旧库（v1.18/1.19）升级需先执行：
+--   ALTER TABLE submissions ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
+--   ALTER TABLE submissions ADD COLUMN base_version INTEGER NOT NULL DEFAULT 0;
+--   ALTER TABLE submissions ADD COLUMN conflicts_json TEXT NOT NULL DEFAULT '[]';
+-- 再执行本文件创建 formal_records。
 
 CREATE TABLE IF NOT EXISTS teams (
   team_code TEXT PRIMARY KEY,
@@ -23,8 +27,23 @@ CREATE TABLE IF NOT EXISTS submissions (
   status TEXT NOT NULL DEFAULT 'pending',
   reviewed_at TEXT NOT NULL DEFAULT '',
   review_note TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 0,
+  base_version INTEGER NOT NULL DEFAULT 0,
+  conflicts_json TEXT NOT NULL DEFAULT '[]',
+  PRIMARY KEY (team_code, record_id)
+);
+
+-- 唯一正式数据：每条日报只有最新已通过版本（通过前/被驳回的修改只留在 submissions 待审）
+CREATE TABLE IF NOT EXISTS formal_records (
+  team_code TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  date TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  approved_at TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (team_code, record_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_submissions_team_date ON submissions (team_code, date);
 CREATE INDEX IF NOT EXISTS idx_submissions_team_uploaded ON submissions (team_code, uploaded_at);
+CREATE INDEX IF NOT EXISTS idx_formal_team_date ON formal_records (team_code, date);

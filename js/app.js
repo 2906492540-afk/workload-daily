@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.19.0';
+const APP_VERSION = 'v1.20.0';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
@@ -465,7 +465,8 @@ let state = {
   progressArea: 'all',
   moreTab: 'progress',
   settingsDirty: false,
-  settingsTimer: null
+  settingsTimer: null,
+  wizardStep: 1
 };
 let draftTimer = null;
 
@@ -553,12 +554,9 @@ function inferAreaFromFull(full) {
 
 function computeInstalledMap(excludeRecordId) {
   const map = new Map(); // areaId -> Map(code -> { count, date })
-  const recs = [...db.records].sort((a, b) =>
-    String(a.date).localeCompare(String(b.date)) ||
-    String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
-  );
+  // v1.20：云端已审核的正式版本是唯一正式数据；未配置云端或未拉取过正式版时回退本机记录
+  const recs = cloudSourceRecords(excludeRecordId);
   for (const rec of recs) {
-    if (rec.id === excludeRecordId) continue;
     for (const w of rec.works || []) {
       const area = areaById(w.areaId);
       if (!area) continue;
@@ -1243,6 +1241,7 @@ function loadToday(date) {
 
   state.editingId = rec ? rec.id : null;
   state.baseInstalled = computeInstalledMap(state.editingId);
+  state.wizardStep = (rec && !useDraft) ? 4 : 1;
   refreshTodayUI();
   state.dirty = false;
   updateLastSaved();
@@ -1252,6 +1251,7 @@ function loadToday(date) {
   } else {
     hideOutput();
   }
+  applyWizardUI({ noPreview: true });
 }
 
 function updateHeaderTitle() {
@@ -1289,6 +1289,104 @@ function refreshTodayUI() {
   updateLastSaved();
   updateDateLabels();
   updateDayFoldSummaries();
+  applyWizardUI({ noPreview: true });
+}
+
+/* ================= v1.20 工人端 123 分步填报 ================= */
+const WIZARD_TITLES = ['人工', '机具', '工程量', '确认提交'];
+function applyWizardUI(opts) {
+  opts = opts || {};
+  const view = $('#view-today');
+  if (!view || !state.form) return;
+  const n = Math.min(4, Math.max(1, Number(state.wizardStep) || 1));
+  state.wizardStep = n;
+  const show = (el, on) => { if (el) el.hidden = !on; };
+  const folds = [null, $('#foldLabor'), $('#foldMachine'), $('#foldWorks')];
+  for (let k = 1; k <= 3; k++) {
+    const el = folds[k];
+    if (!el) continue;
+    el.hidden = (k !== n);
+    const body = el.querySelector('.day-fold-body');
+    if (body) body.hidden = false;
+    el.classList.add('open');
+    const head = el.querySelector('.day-block-head, .day-fold-head');
+    if (head) head.hidden = true;
+  }
+  ['#bomFold', '#tonnageFold'].forEach(sel => { const el = $(sel); if (el) el.hidden = true; });
+  const conf = $('#wizardConfirm'); if (conf) conf.hidden = n !== 4;
+  const out = $('#reportOutputWrap'); if (out) out.hidden = n !== 4;
+  const er = $('#emptyReport'); if (er) er.hidden = true;
+  show($('#wizardNextBar'), n < 4);
+  show($('#generateBar'), n === 4);
+  const nextBtn = $('#wizardNextBtn');
+  if (nextBtn) nextBtn.textContent = n === 1 ? '下一步：机具 ›' : n === 2 ? '下一步：工程量 ›' : '下一步：确认提交 ›';
+  $$('.wizard-step').forEach(b => {
+    const s = Number(b.dataset.wizardStep);
+    b.classList.toggle('active', s === n);
+    b.classList.toggle('done', s < n);
+  });
+  if (n === 3) { const tf = $('#taskFold'); if (tf) tf.open = true; }
+  if (n === 4 && !opts.noPreview) renderWizardConfirm();
+  else if (n < 4) {
+    const wrap = $('#reportOutputWrap'); if (wrap) wrap.hidden = true;
+  }
+}
+
+function renderWizardConfirm() {
+  if (!state.form) return;
+  let rec;
+  try { rec = formToRecord(); } catch (e) { rec = null; }
+  let text = '';
+  if (rec) { try { text = buildReportText(rec); } catch (e) { text = ''; } }
+  if (text) showOutput(text);
+  const hint = $('#wizardConfirmHint');
+  if (hint) {
+    hint.textContent = text
+      ? '下面是按你今天填写的内容自动生成的日报文本。请先核对；需要修改可点上方步骤返回，确认无误后点最下方「保存并生成日报」。'
+      : '今天还没有填写内容。请点上方步骤返回填写后再提交。';
+  }
+  renderWizardReviewBox();
+}
+
+function renderWizardReviewBox() {
+  const box = $('#wizardReviewBox');
+  if (!box) return;
+  const c = cloudCfg();
+  if (!cloudConfigured(c)) { box.hidden = true; return; }
+  box.hidden = false;
+  const st = cloudReviewStats();
+  let html = '<b>云端状态</b>：已通过 ' + st.approved + ' 条 · 待审核 ' + st.pending + ' 条 · 被退回 ' + st.rejected + ' 条';
+  if (st.conflicts > 0) html += ' · <span class="warn">有冲突 ' + st.conflicts + ' 条</span>';
+  if (st.rejectedList.length) {
+    html += st.rejectedList.map(r => '<div class="cloud-review-reject">✗ ' + esc(fmtDateDot(r.date)) + ' 被退回' + (r.note ? '：' + esc(r.note) : '（未填原因）') + '</div>').join('');
+    html += '<div class="cloud-review-tip">修改被退回的内容后重新保存，会自动提交新版本重新审核。</div>';
+  } else if (st.pending > 0) {
+    html += '<div class="cloud-review-tip">已上传的日报需管理端审核通过后才计入正式历史与累计；未通过前只是待审核草稿。</div>';
+  } else if (IS_WORKER && st.approved > 0) {
+    html += '<div class="cloud-review-tip">修改已通过的日报后重新保存，会提交新版本，管理端重新审核通过后正式数据才更新。</div>';
+  }
+  box.innerHTML = html;
+}
+
+function wizardNext() {
+  if (!state.form) return;
+  const n = Math.min(4, Math.max(1, Number(state.wizardStep) || 1));
+  if (n < 4) {
+    state.wizardStep = n + 1;
+    applyWizardUI();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+
+function bindWizardEvents() {
+  $$('.wizard-step').forEach(btn => btn.addEventListener('click', () => {
+    const n = Number(btn.dataset.wizardStep) || 1;
+    state.wizardStep = n;
+    applyWizardUI();
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }));
+  const nextBtn = $('#wizardNextBtn');
+  if (nextBtn) nextBtn.addEventListener('click', wizardNext);
 }
 
 function setLaborInputs() {
@@ -2048,12 +2146,14 @@ function generateFromForm() {
   state.baseInstalled = computeInstalledMap(rec.id);
   state.dirty = false;
   state.copiedFrom = '';
+  state.wizardStep = 4;
   refreshTodayUI();
   updateLastSaved();
 
   showView('today');
   const text = buildReportText(rec);
   showOutput(text);
+  applyWizardUI({ noPreview: true });
   toast('已保存并生成日报');
 
   const out = $('#reportOutputWrap');
@@ -3111,7 +3211,11 @@ async function applyAppUpdate() {
 function showView(view, sub) {
   if (state.view === 'more' && state.moreTab === 'settings' && state.settingsDirty) flushSettingsAutoSave();
   if (view === 'model') { openModelView(); return; }
-  if (view === 'labor' || view === 'machine' || view === 'works') { showView('today'); openDayFold(view); return; }
+  if (view === 'labor' || view === 'machine' || view === 'works') {
+    state.wizardStep = view === 'labor' ? 1 : view === 'machine' ? 2 : 3;
+    showView('today');
+    return;
+  }
   const legacy = { progress: 'more', data: 'more', settings: 'more' };
   let target = legacy[view] || view;
   let moreTab = legacy[view] ? view : sub;
@@ -3755,8 +3859,8 @@ function partKindLabel(kind) {
 function computeInstalledParts(excludeRecordId) {
   const explicit = new Map();
   const oldCounts = new Map();
-  for (const rec of db.records || []) {
-    const skipRec = !!(excludeRecordId && rec.id === excludeRecordId);
+  for (const rec of cloudSourceRecords(excludeRecordId)) {
+    const skipRec = false;
     const parts = Array.isArray(rec.parts) ? rec.parts : [];
     const coveredByMark = new Map();
     for (const p of parts) {
@@ -4014,20 +4118,12 @@ function renderTodayModelPanel() {
   if (countEl) countEl.textContent = `${mains.length} 件`;
   if (!parts.length) { wrap.innerHTML = '<div class="empty-tip">今天还没有模型选件</div>'; return; }
   if (!mains.length) { wrap.innerHTML = `<div class="tmi-compact">今日连接件/螺栓 ${parts.length} 件（无主件）</div>`; return; }
+  wrap.className = 'today-model-chips';
   wrap.innerHTML = mains.map(m => {
     const ch = parts.filter(p => String(p.via || '') === String(m.id) && String(p.id) !== String(m.id));
-    const bits = [];
-    if (m.spec) bits.push(m.spec);
-    if (Number(m.len) > 0) bits.push('长 ' + fmtNum(m.len));
-    if (m.axis) bits.push(m.axis);
-    if (m.installed) bits.push('已标已装');
-    else bits.push(ch.length ? `配套 ${ch.length} 项` : '无配套');
-    const title = esc(m.mark || m.spec || partKindLabel(m.kind));
-    const sub = esc(bits.join(' · ') || partKindLabel(m.kind));
-    return `<div class="today-model-item tmi-clickable" data-today-detail="${esc(m.id)}">
-      <div class="tmi-head"><div class="tmi-title">${title}</div><span class="tmi-arrow">详情 ›</span></div>
-      <div class="tmi-sub">${sub}</div>
-    </div>`;
+    const label = m.mark || m.spec || partKindLabel(m.kind);
+    const tip = [m.mark, m.spec, m.axis, m.installed ? '已装' : '', ch.length ? ('配套 ' + ch.length + ' 项') : ''].filter(Boolean).join(' · ');
+    return `<button type="button" class="tm-chip${m.installed ? ' installed' : ''}" data-today-detail="${esc(m.id)}" title="${esc(tip)}">${esc(label)}${ch.length ? `<em>+${ch.length}</em>` : ''}</button>`;
   }).join('');
   updateDayFoldSummaries();
 }
@@ -4182,7 +4278,8 @@ const mv = {
   legendMode: '',
   batchMode: false,
   batchIds: new Set(),
-  detailPartId: null
+  detailPartId: null,
+  review: null
 };
 let modelPromptAction = null;
 let modelIndexAreas = [];
@@ -4810,6 +4907,27 @@ function applyModelColors() {
   const c = mv.colors;
   const BLUE = [0.49, 0.6, 0.71], YELLOW = [0.94, 0.71, 0.16], GREEN = [0.25, 0.71, 0.42], FLASH = [1, 0.22, 0.05], GROUP_HI = [0.62, 0.35, 0.9];
   const flashSet = (mv.flashIds && mv.flashIds.size) ? mv.flashIds : (mv.flashId ? new Set([mv.flashId]) : null);
+  if (mv.review) {
+    const r = mv.review;
+    const conflictIds = r.conflictIds || new Set();
+    const candidateIds = r.candidateIds || new Set();
+    const formalIds = r.formalIds || new Set();
+    for (let i = 0; i < mv.parts.length; i++) {
+      const p = mv.parts[i];
+      const id = String(p.id);
+      let col = BLUE;
+      if (formalIds.has(id)) col = GREEN;
+      if (candidateIds.has(id)) col = YELLOW;
+      if (conflictIds.has(id)) col = mv.flashOn ? FLASH : [0.72, 0.15, 0.10];
+      const v0 = Math.max(0, Number(p.vstart) || 0);
+      const vn = Math.max(0, Number(p.vcount) || 0);
+      for (let k = v0; k < v0 + vn && k * 3 + 2 < c.length; k++) {
+        c[k * 3] = col[0]; c[k * 3 + 1] = col[1]; c[k * 3 + 2] = col[2];
+      }
+    }
+    if (mv.mesh.geometry && mv.mesh.geometry.attributes.color) mv.mesh.geometry.attributes.color.needsUpdate = true;
+    return;
+  }
   for (let i = 0; i < mv.parts.length; i++) {
     const p = mv.parts[i];
     const id = String(p.id);
@@ -5102,6 +5220,7 @@ function selectModelPart(partId) {
 }
 
 function selectPartByTap(clientX, clientY) {
+  if (mv.review) return;
   const hit = pickModelHit(clientX, clientY);
   if (!hit || !hit.part) {
     if (mv.batchMode || mv.seqPick) return;
@@ -5239,6 +5358,15 @@ function bindModelCanvasEventsOnce() {
 function updateModelLegend() {
   const el = $('#modelLegend');
   if (!el || !mv.parts.length) return;
+  if (mv.review) {
+    const r = mv.review;
+    const inSet = (set) => { let n = 0; for (const p of mv.parts) if (set && set.has(String(p.id))) n++; return n; };
+    let overlap = 0;
+    for (const p of mv.parts) { const id = String(p.id); if (r.candidateIds && r.candidateIds.has(id) && r.formalIds && r.formalIds.has(id)) overlap++; }
+    const overlapNote = overlap ? '（含正式版原有 ' + overlap + ' 件，显示为黄）' : '';
+    el.innerHTML = '<span class="lg-review">审核查看：黄=本次提交 ' + inSet(r.candidateIds) + ' 件' + overlapNote + ' · 绿=当前正式版 ' + inSet(r.formalIds) + ' 件 · 红=冲突 ' + inSet(r.conflictIds) + ' 件</span>';
+    return;
+  }
   let green = 0, today = 0;
   for (const p of mv.parts) {
     const id = String(p.id);
@@ -5256,6 +5384,7 @@ function updateModelLegend() {
 function updateModelCard() {
   const card = $('#modelCard');
   if (!card) return;
+  if (mv.review) { card.hidden = true; clearModelDirectionArrow(); return; }
   if (mv.seqPick || mv.seqGroupKey) { card.hidden = true; clearModelDirectionArrow(); mv.lastCardId = ''; return; }
   const part = mv.selectedId ? mv.partsById.get(String(mv.selectedId)) : null;
   if (!part) { card.hidden = true; clearModelDirectionArrow(); mv.lastCardId = ''; return; }
@@ -5318,13 +5447,16 @@ function hideModelToast() {
 
 function updateModelDateLabel() {
   const el = $('#modelDateLabel');
-  if (!el || !state.form) return;
+  if (!el) return;
+  if (mv.review) { el.textContent = fmtDateDot(mv.review.date || '') + ' 审核'; return; }
+  if (!state.form) return;
   el.textContent = fmtDateDot(state.form.date) + (state.form.date === isoDate() ? ' 今天' : '');
 }
 
 function renderModelTodayRow() {
   const box = $('#modelTodayChips');
   if (!box) return;
+  if (mv.review) { box.innerHTML = ''; return; }
   const parts = (state.form && state.form.parts) || [];
   const mains = parts.filter(p => String(p.via || p.id) === String(p.id));
   if (!mains.length) { box.innerHTML = '<span class="mt-empty">暂无，点选主件加入今日</span>'; return; }
@@ -5336,6 +5468,20 @@ function renderModelTodayRow() {
 }
 
 function syncModelSelectionState() {
+  if (mv.review) {
+    mv.todayIds = new Set();
+    mv.green = new Map();
+    mv.selectedId = null;
+    mv.filterMode = 'all';
+    rebuildModelFilter();
+    updateModelSelectionBox();
+    applyModelColors();
+    updateModelCard();
+    updateModelLegend();
+    updateModelDateLabel();
+    renderModel();
+    return;
+  }
   if (!state.form) return;
   const formParts = state.form.parts || [];
   // v1.10：今日「标已装」的件带 installed 标记，计入已装而非今日已选
@@ -5654,6 +5800,14 @@ async function loadModelFromCacheAndRender(areaId, version, manifest) {
   syncModelSelectionState();
   renderModel();
   updateModelUpdateBanner();
+  if (mv.review) {
+    focusModelReviewParts();
+    applyModelColors();
+    renderModel();
+    updateModelLegend();
+    updateModelCard();
+    updateModelDateLabel();
+  }
 }
 
 async function openModelView() {
@@ -8301,6 +8455,58 @@ function cloudTeamKey() {
   return c.url + '|' + c.teamCode;
 }
 
+/* ---------- v1.20 云端正式版本缓存（管理端审核通过的唯一正式数据） ---------- */
+const CLOUD_FORMAL_KEY = 'workload-cf-formal-v1';
+function cloudFormalAll() {
+  try {
+    const o = JSON.parse(localStorage.getItem(CLOUD_FORMAL_KEY) || '{}');
+    return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
+  } catch (e) { return {}; }
+}
+function cloudFormalEntry() {
+  const all = cloudFormalAll();
+  const e = all[cloudTeamKey()];
+  return (e && typeof e === 'object') ? e : {};
+}
+function cloudFormalVersionFor(recordId) {
+  const e = cloudFormalEntry();
+  const list = Array.isArray(e.records) ? e.records : [];
+  const hit = list.find(x => x && String(x.recordId || '') === String(recordId || ''));
+  return hit ? (Number(hit.version) || 0) : 0;
+}
+function cloudAuthoritativeRecords(excludeRecordId) {
+  if (!cloudConfigured()) return null;
+  const e = cloudFormalEntry();
+  if (!e.fetchedAt) return null;
+  const list = Array.isArray(e.records) ? e.records : [];
+  return list.map(x => {
+    if (!x) return null;
+    const p = Object.assign({}, x.payload || {});
+    p.id = p.id || x.recordId;
+    p.date = p.date || x.date;
+    return p;
+  }).filter(r => r && r.id && /^\d{4}-\d{2}-\d{2}$/.test(String(r.date || '')) && String(r.id) !== String(excludeRecordId || ''));
+}
+function cloudSourceRecords(excludeRecordId) {
+  const auth = cloudAuthoritativeRecords(excludeRecordId);
+  const list = auth !== null ? auth : (db.records || []).filter(r => String(r.id) !== String(excludeRecordId || ''));
+  return list.slice().sort((a, b) =>
+    String(a.date).localeCompare(String(b.date)) ||
+    String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+  );
+}
+function saveCloudFormalRecords(records) {
+  const all = cloudFormalAll();
+  all[cloudTeamKey()] = { fetchedAt: new Date().toISOString(), records: Array.isArray(records) ? records : [] };
+  try { localStorage.setItem(CLOUD_FORMAL_KEY, JSON.stringify(all)); } catch (e) {}
+}
+async function cloudFetchFormal() {
+  if (!cloudConfigured()) return null;
+  const res = await cloudApi('/api/formal');
+  saveCloudFormalRecords(Array.isArray(res.records) ? res.records : []);
+  return res;
+}
+
 function cloudUploadedAll() {
   try {
     const o = JSON.parse(localStorage.getItem(CLOUD_UPLOADED_KEY) || '{}');
@@ -8343,19 +8549,22 @@ function saveCloudReviewMap(map) {
 
 function cloudReviewStats() {
   const map = cloudReviewMap();
-  let pending = 0, approved = 0, rejected = 0;
+  let pending = 0, approved = 0, rejected = 0, conflicts = 0;
   const rejectedList = [];
+  const conflictList = [];
   for (const rec of (db.records || [])) {
     const st = map[rec.id];
     if (!st || !st.status) continue;
-    if (st.status === 'pending') pending++;
-    else if (st.status === 'approved') approved++;
+    if (st.status === 'pending') {
+      pending++;
+      if (Array.isArray(st.conflicts) && st.conflicts.length) { conflicts++; conflictList.push({ id: rec.id, date: rec.date, conflicts: st.conflicts }); }
+    } else if (st.status === 'approved') approved++;
     else if (st.status === 'rejected') {
       rejected++;
       rejectedList.push({ id: rec.id, date: rec.date, note: st.reviewNote || '' });
     }
   }
-  return { pending, approved, rejected, rejectedList };
+  return { pending, approved, rejected, conflicts, rejectedList, conflictList };
 }
 
 function renderCloudReviewBox() {
@@ -8366,9 +8575,12 @@ function renderCloudReviewBox() {
   if (IS_WORKER) {
     const st = cloudReviewStats();
     let html = '<b>云端审核</b>：待审核 ' + st.pending + ' 条 · 已通过 ' + st.approved + ' 条 · 被退回 ' + st.rejected + ' 条';
+    if (st.conflicts > 0) {
+      html += '<div class="cloud-review-reject">⚠ 有 ' + st.conflicts + ' 条日报与云端正式数据冲突，管理端审核时需查看 3D 后确认。</div>';
+    }
     if (st.rejectedList.length) {
       html += st.rejectedList.map(r => '<div class="cloud-review-reject">✗ ' + esc(fmtDateDot(r.date)) + ' 被退回' + (r.note ? '：' + esc(r.note) : '（未填原因）') + '</div>').join('');
-      html += '<div class="cloud-review-tip">修改被退回的日报内容后重新点「保存并生成日报」，会自动重新提交审核。</div>';
+      html += '<div class="cloud-review-tip">修改被退回的日报内容后重新点「保存并生成日报」，会自动提交新版本重新审核。</div>';
     } else if (!st.pending && !st.approved) {
       html += '<div class="cloud-review-tip">上传日报后，这里会显示管理端的审核结果；管理端审核通过前不计入正式历史。</div>';
     } else if (st.pending > 0) {
@@ -8376,8 +8588,9 @@ function renderCloudReviewBox() {
     }
     box.innerHTML = html;
   } else {
-    box.innerHTML = '<b>审核流程</b>：工人端上传的日报先进入「待审核」，不会直接计入历史台账与累计；点下方「审核云端日报」逐条通过或驳回，通过后才合并进本机历史。';
+    box.innerHTML = '<b>审核流程</b>：工人端上传的日报先进入「待审核」，不会直接计入正式历史台账与累计；点下方「审核云端日报」逐条查看 3D、通过或驳回，通过后才成为云端正式数据。';
   }
+  try { renderWizardReviewBox(); } catch (e) {}
 }
 
 async function cloudRefreshStatuses() {
@@ -8390,7 +8603,11 @@ async function cloudRefreshStatuses() {
       status: it.status || 'pending',
       reviewNote: it.reviewNote || '',
       reviewedAt: it.reviewedAt || '',
-      updatedAt: Number(it.updatedAt) || 0
+      updatedAt: Number(it.updatedAt) || 0,
+      version: Number(it.version) || 0,
+      baseVersion: Number(it.baseVersion) || 0,
+      formalVersion: Number(it.formalVersion) || 0,
+      conflicts: Array.isArray(it.conflicts) ? it.conflicts : []
     };
   }
   saveCloudReviewMap(map);
@@ -8480,6 +8697,12 @@ function updateCloudPill() {
       return;
     }
     const rs = cloudReviewStats();
+    if (rs.conflicts > 0) {
+      el.textContent = '云·冲突' + rs.conflicts;
+      el.classList.add('pending');
+      el.title = '有日报与正式数据冲突，等待管理端审核确认';
+      return;
+    }
     if (rs.rejected > 0) {
       el.textContent = '云·退回' + rs.rejected;
       el.classList.add('pending');
@@ -8560,12 +8783,29 @@ async function cloudUploadPending(manual) {
   if (!pending.length) return { uploaded: 0, total: 0 };
   const map = cloudUploadedMap();
   let uploaded = 0;
+  const rmap = cloudReviewMap();
   for (let i = 0; i < pending.length; i += 20) {
     const chunk = pending.slice(i, i + 20);
-    const records = chunk.map(r => ({ id: r.id, date: r.date, updatedAt: cloudRecordStamp(r), payload: r }));
-    await cloudApi('/api/submit', { method: 'POST', body: { deviceId: cloudDeviceId(), records } });
-    for (const r of chunk) map[r.id] = cloudRecordStamp(r);
+    const records = chunk.map(r => ({
+      id: r.id, date: r.date, updatedAt: cloudRecordStamp(r),
+      baseVersion: cloudFormalVersionFor(r.id) || (rmap[r.id] && Number(rmap[r.id].formalVersion)) || 0,
+      payload: r
+    }));
+    const sub = await cloudApi('/api/submit', { method: 'POST', body: { deviceId: cloudDeviceId(), records } });
+    for (const r of chunk) {
+      map[r.id] = cloudRecordStamp(r);
+      const st = rmap[r.id] || {};
+      const res = sub && Array.isArray(sub.results) ? sub.results.find(x => x && String(x.recordId) === String(r.id)) : null;
+      rmap[r.id] = Object.assign({}, st, res ? {
+        status: res.status || 'pending',
+        version: Number(res.version) || 0,
+        baseVersion: Number(res.baseVersion) || 0,
+        formalVersion: Number(res.formalVersion) || 0,
+        conflicts: Array.isArray(res.conflicts) ? res.conflicts : []
+      } : { status: st.status || 'pending' });
+    }
     saveCloudUploadedMap(map);
+    saveCloudReviewMap(rmap);
     uploaded += chunk.length;
   }
   const c = cloudCfg();
@@ -8594,6 +8834,10 @@ async function cloudAutoSync(opts) {
     uploaded = r.uploaded; total = r.total;
     if (IS_WORKER) {
       try { await cloudRefreshStatuses(); } catch (e) {}
+      try { await cloudFetchFormal(); } catch (e) {}
+      try { if (state.form) refreshTodayUI(); } catch (e) {}
+    } else {
+      try { await cloudFetchFormal(); } catch (e) {}
     }
     const c = cloudCfg();
     c.lastSyncAt = new Date().toISOString();
@@ -8753,7 +8997,13 @@ function cloudInitFromUrl() {
 function initCloudUi() {
   updateCloudPill();
   const invited = cloudInitFromUrl();
-  if (!invited && cloudConfigured() && navigator.onLine) setTimeout(updateCloudPill, 250);
+  if (!invited && cloudConfigured() && navigator.onLine) {
+    setTimeout(() => {
+      updateCloudPill();
+      if (IS_WORKER) cloudAutoSync({ silent: true });
+      else cloudFetchFormal().catch(() => {});
+    }, 350);
+  }
 }
 
 async function cloudRunButton(btn, fn) {
@@ -8769,25 +9019,57 @@ async function cloudRunButton(btn, fn) {
 }
 
 let pendingReviewItems = [];
-let reviewCounts = { pending: 0, approved: 0, rejected: 0 };
+let reviewAllItems = [];
+let reviewCounts = { pending: 0, approved: 0, rejected: 0, conflicts: 0 };
+let reviewFilter = 'pending';
+const reviewViewedIds = new Set();
+
+function reviewConflictText(c) {
+  if (!c) return '';
+  if (c.type === 'stale') return '工人基于旧版本（V' + (c.baseVersion || 0) + '）提交，当前正式版已是 V' + (c.formalVersion || 0) + '；请驳回，让工人刷新后再交。';
+  if (c.type === 'duplicate') return '构件 ' + (c.mark || c.key || '') + (c.spec ? '（' + c.spec + '）' : '') + ' 已在 ' + fmtDateDot(c.date || '') + ' 通过的日报中，可能重复';
+  return String(c.type || '冲突');
+}
 
 async function cloudFetchPendingReviews() {
-  const res = await cloudApi('/api/records?status=pending', { withAdmin: true });
-  pendingReviewItems = Array.isArray(res.records) ? res.records : [];
-  reviewCounts = res.counts || { pending: pendingReviewItems.length, approved: 0, rejected: 0 };
+  const res = await cloudApi('/api/records', { withAdmin: true });
+  reviewAllItems = Array.isArray(res.records) ? res.records : [];
+  const base = res.counts || {};
+  reviewCounts = {
+    pending: Number(base.pending) || 0,
+    approved: Number(base.approved) || 0,
+    rejected: Number(base.rejected) || 0
+  };
+  reviewCounts.conflicts = reviewAllItems.filter(r => r && r.status === 'pending' && Array.isArray(r.conflicts) && r.conflicts.length > 0).length;
+  pendingReviewItems = reviewAllItems.filter(r => r && r.status === 'pending');
   return res;
+}
+
+function reviewFilteredItems() {
+  if (reviewFilter === 'conflicts') return reviewAllItems.filter(r => r && r.status === 'pending' && Array.isArray(r.conflicts) && r.conflicts.length > 0);
+  if (reviewFilter === 'approved') return reviewAllItems.filter(r => r && r.status === 'approved');
+  if (reviewFilter === 'rejected') return reviewAllItems.filter(r => r && r.status === 'rejected');
+  return reviewAllItems.filter(r => r && r.status === 'pending');
 }
 
 function renderReviewSheet() {
   const list = $('#reviewList');
   if (!list) return;
   const stEl = $('#reviewStatus');
-  if (stEl) stEl.textContent = '待审核 ' + (reviewCounts.pending || 0) + ' 条 · 已通过 ' + (reviewCounts.approved || 0) + ' 条 · 已驳回 ' + (reviewCounts.rejected || 0) + ' 条';
-  if (!pendingReviewItems.length) {
-    list.innerHTML = '<div class="review-empty">没有待审核的日报。<br>工人端上传后会出现在这里。</div>';
+  if (stEl) stEl.textContent = '待审核 ' + (reviewCounts.pending || 0) + ' 条（其中有冲突 ' + (reviewCounts.conflicts || 0) + ' 条）· 已通过 ' + (reviewCounts.approved || 0) + ' 条 · 已驳回 ' + (reviewCounts.rejected || 0) + ' 条';
+  $$('#reviewFilter [data-review-filter]').forEach(b => b.classList.toggle('active', b.dataset.reviewFilter === reviewFilter));
+  const items = reviewFilteredItems();
+  if (!items.length) {
+    const tips = {
+      pending: '没有待审核的日报。<br>工人端上传后会出现在这里。',
+      conflicts: '没有带冲突的待审核日报。',
+      approved: '还没有已通过的日报。',
+      rejected: '没有被驳回的日报。'
+    };
+    list.innerHTML = '<div class="review-empty">' + (tips[reviewFilter] || tips.pending) + '</div>';
     return;
   }
-  list.innerHTML = pendingReviewItems.map(item => {
+  list.innerHTML = items.map(item => {
     const rec = item.payload || {};
     let brief = '';
     try { brief = recordBrief(rec); } catch (e) { brief = ''; }
@@ -8795,34 +9077,65 @@ function renderReviewSheet() {
     try { full = buildReportText(rec); } catch (e) { full = ''; }
     const date = fmtDateDot(rec.date || item.date || '');
     const up = item.uploadedAt ? fmtCloudTime(item.uploadedAt) : '';
-    return '<div class="review-card" data-record-id="' + esc(item.recordId) + '">' +
-      '<div class="review-card-head"><span class="review-card-title">' + esc(date) + ' · ' + esc(rec.team || '') + '</span><span class="hint">' + (up ? '上传 ' + esc(up) : '') + '</span></div>' +
-      '<div class="review-card-brief">' + esc(brief || '（无摘要）') + '</div>' +
+    const conflicts = Array.isArray(item.conflicts) ? item.conflicts : [];
+    const hasStale = conflicts.some(c => c && c.type === 'stale');
+    const statusTag = item.status === 'approved' ? '<span class="rev-tag ok">已通过</span>' : item.status === 'rejected' ? '<span class="rev-tag rej">已驳回</span>' : '<span class="rev-tag wait">待审核</span>';
+    const viewed = reviewViewedIds.has(String(item.recordId)) ? ' · 已在 3D 查看' : '';
+    const ver = Number(item.version) || 1;
+    const baseVer = Number(item.baseVersion) || 0;
+    const verText = '第 ' + ver + ' 版' + (baseVer ? '（基于正式版 V' + baseVer + '）' : '');
+    const conflictHtml = conflicts.length
+      ? '<div class="review-conflicts"><b>冲突 ' + conflicts.length + ' 处</b>' + conflicts.map(c => '<div class="rc-line">⚠ ' + esc(reviewConflictText(c)) + '</div>').join('') + '</div>'
+      : '';
+    const rejectNote = (item.status === 'rejected' && item.reviewNote) ? '<div class="review-note">驳回原因：' + esc(item.reviewNote) + '</div>' : '';
+    const actions = item.status === 'pending'
+      ? '<div class="review-actions">' +
+        '<button type="button" class="btn primary" data-review-3d="' + esc(item.recordId) + '">在 3D 中查看</button>' +
+        (hasStale
+          ? '<button type="button" class="btn danger ghost" data-review-action="reject" data-record-id="' + esc(item.recordId) + '">驳回</button>'
+          : '<button type="button" class="btn" data-review-action="approve" data-record-id="' + esc(item.recordId) + '" data-allow-conflicts="' + (conflicts.length ? '1' : '') + '">' + (conflicts.length ? '仍然通过' : '通过') + '</button>' +
+            '<button type="button" class="btn danger ghost" data-review-action="reject" data-record-id="' + esc(item.recordId) + '">驳回</button>') +
+        '</div>'
+      : '<div class="review-actions"><button type="button" class="btn" data-review-3d="' + esc(item.recordId) + '">在 3D 中查看</button></div>';
+    return '<div class="review-card' + (conflicts.length ? ' has-conflict' : '') + '" data-record-id="' + esc(item.recordId) + '">' +
+      '<div class="review-card-head"><span class="review-card-title">' + esc(date) + ' · ' + esc(rec.team || '') + ' · ' + esc(verText) + ' ' + statusTag + '</span><span class="hint">' + (up ? '上传 ' + esc(up) : '') + '</span></div>' +
+      '<div class="review-card-brief">' + esc((brief || '（无摘要）') + viewed) + '</div>' +
+      conflictHtml + rejectNote +
       '<details class="simple-more"><summary>查看日报全文</summary><pre>' + esc(full || brief || '（无内容）') + '</pre></details>' +
-      '<div class="review-actions">' +
-        '<button type="button" class="btn primary" data-review-action="approve" data-record-id="' + esc(item.recordId) + '">通过</button>' +
-        '<button type="button" class="btn danger ghost" data-review-action="reject" data-record-id="' + esc(item.recordId) + '">驳回</button>' +
-      '</div></div>';
+      actions + '</div>';
   }).join('');
 }
 
 async function cloudOpenReviewSheet() {
   if (!cloudConfigured()) throw new Error('请先填写云端地址和团队码');
   if (!cloudCfg().adminPassword) throw new Error('请先填写云端管理口令');
+  reviewFilter = 'pending';
   await cloudFetchPendingReviews();
   renderReviewSheet();
+  closeSheet('cloudSheet');
   openSheet('reviewSheet');
 }
 
-async function cloudReviewAction(recordId, decision) {
-  const item = pendingReviewItems.find(x => x.recordId === recordId);
+async function cloudReviewAction(recordId, decision, allowConflicts) {
+  const item = reviewAllItems.find(x => String(x.recordId) === String(recordId));
   let note = '';
   if (decision === 'reject') {
     const v = (typeof window.prompt === 'function') ? window.prompt('驳回原因（工人端会看到，可留空）', '') : '';
     if (v === null) return;
     note = String(v);
   }
-  const res = await cloudApi('/api/review', { method: 'POST', withAdmin: true, body: { recordId, decision, note } });
+  if (decision === 'approve' && item) {
+    const conflicts = Array.isArray(item.conflicts) ? item.conflicts : [];
+    if (conflicts.some(c => c && c.type === 'stale')) throw new Error('该日报基于旧版本提交，请驳回并让工人刷新后重新提交');
+    if (conflicts.length && !allowConflicts) {
+      const ok = (typeof window.confirm === 'function') ? window.confirm('这条日报有 ' + conflicts.length + ' 处冲突：\n' + conflicts.map(reviewConflictText).join('\n') + '\n\n核对 3D 后确认仍然通过吗？') : true;
+      if (!ok) return;
+      allowConflicts = true;
+    }
+  }
+  const body = { recordId, decision, note };
+  if (decision === 'approve') { body.allowConflicts = allowConflicts === true; if (item) body.version = item.version; }
+  const res = await cloudApi('/api/review', { method: 'POST', withAdmin: true, body });
   if (decision === 'approve' && item && item.payload) {
     const m = cloudMergeRecords([{ payload: item.payload, recordId: item.recordId, date: item.date, updatedAt: item.updatedAt }]);
     const msg = '已通过 ' + fmtDateDot(item.date || '') + ' 并合并到本机历史（新增 ' + m.added + '、更新 ' + m.updated + '）';
@@ -8833,9 +9146,120 @@ async function cloudReviewAction(recordId, decision) {
     cloudSetStatus(msg, 'ok');
     toast('已驳回：' + fmtDateDot((item && item.date) || ''));
   }
+  try { await cloudFetchFormal(); } catch (e) {}
   await cloudFetchPendingReviews();
   renderReviewSheet();
+  try { if (state.form) refreshTodayUI(); } catch (e) {}
+  try { renderCloudReviewBox(); } catch (e) {}
   return res;
+}
+
+function reviewPayloadPartsSet(payload) {
+  const out = new Set();
+  if (!payload) return out;
+  for (const p of (Array.isArray(payload.parts) ? payload.parts : [])) {
+    if (p && p.id !== undefined && p.id !== null && String(p.id)) out.add(String(p.id));
+  }
+  return out;
+}
+function reviewConflictIds(conflicts) {
+  const out = new Set();
+  for (const c of (Array.isArray(conflicts) ? conflicts : [])) {
+    if (c && c.type === 'duplicate' && c.kind === 'part' && c.key) out.add(String(c.key));
+    else if (c && c.key && c.kind === 'part') out.add(String(c.key));
+  }
+  return out;
+}
+function reviewAreaForPayload(payload) {
+  const works = (payload && Array.isArray(payload.works)) ? payload.works : [];
+  for (const w of works) { if (w && w.areaId && areaById(w.areaId)) return String(w.areaId); }
+  return String(modelAreaId() || (db.areas[0] && db.areas[0].id) || DEFAULT_MODEL_AREA);
+}
+
+async function cloudOpenReview3D(recordId) {
+  const item = reviewAllItems.find(x => String(x.recordId) === String(recordId));
+  if (!item) throw new Error('没有找到这条日报，请刷新审核列表');
+  const rec = item.payload || {};
+  const areaId = reviewAreaForPayload(rec);
+  const prevArea = db.settings.currentArea;
+  if (areaId && areaId !== prevArea) {
+    db.settings.currentArea = areaId;
+    resetModelViewer();
+  }
+  mv.review = {
+    recordId: String(item.recordId),
+    item,
+    date: rec.date || item.date || '',
+    prevArea,
+    candidateIds: reviewPayloadPartsSet(rec),
+    formalIds: reviewPayloadPartsSet(item.formalPayload),
+    conflictIds: reviewConflictIds(item.conflicts)
+  };
+  reviewViewedIds.add(String(item.recordId));
+  closeSheet('reviewSheet');
+  closeSheet('cloudSheet');
+  const sec = $('#viewModel');
+  if (sec) sec.classList.add('review-mode');
+  const banner = $('#modelReviewBanner');
+  const btxt = $('#modelReviewBannerText');
+  if (btxt) btxt.textContent = '审核查看：' + fmtDateDot(mv.review.date) + ' · 待审核 · 黄=本次提交 绿=当前正式版 红=冲突/重复';
+  if (banner) banner.hidden = false;
+  await openModelView();
+  if (mv.review) {
+    if (mv.review.conflictIds.size) startModelFlash([...mv.review.conflictIds], true);
+    if (mv.loaded) {
+      focusModelReviewParts();
+      applyModelColors();
+      renderModel();
+      updateModelLegend();
+      updateModelCard();
+      updateModelDateLabel();
+    }
+  }
+}
+
+// 审核 3D：把镜头对准本次审核涉及的构件（提交 + 正式版 + 冲突），否则在整榀模型里太小看不清
+function focusModelReviewParts() {
+  const r = mv.review;
+  if (!r || !mv.camera) return false;
+  const TH = window.THREE;
+  if (!TH) return false;
+  const ids = new Set([...(r.candidateIds || []), ...(r.formalIds || []), ...(r.conflictIds || [])]);
+  let minx = Infinity, miny = Infinity, minz = Infinity, maxx = -Infinity, maxy = -Infinity, maxz = -Infinity;
+  let any = false;
+  for (const id of ids) {
+    const p = mv.partsById.get(String(id));
+    if (!p || !Array.isArray(p.bbox) || p.bbox.length !== 6) continue;
+    const b = p.bbox.map(Number);
+    if (!b.every(Number.isFinite)) continue;
+    any = true;
+    minx = Math.min(minx, b[0]); miny = Math.min(miny, b[1]); minz = Math.min(minz, b[2]);
+    maxx = Math.max(maxx, b[3]); maxy = Math.max(maxy, b[4]); maxz = Math.max(maxz, b[5]);
+  }
+  if (!any) return false;
+  mv.target = new TH.Vector3((minx + maxx) / 2, (miny + maxy) / 2, (minz + maxz) / 2);
+  const diag = Math.sqrt((maxx - minx) ** 2 + (maxy - miny) ** 2 + (maxz - minz) ** 2) || 500;
+  mv.radius = Math.max(diag * 2.2, 600);
+  return true;
+}
+
+function exitReview3D() {
+  const r = mv.review;
+  if (!r) return;
+  stopModelFlash();
+  mv.review = null;
+  const sec = $('#viewModel');
+  if (sec) sec.classList.remove('review-mode');
+  const banner = $('#modelReviewBanner');
+  if (banner) banner.hidden = true;
+  const prev = r.prevArea;
+  if (prev && prev !== db.settings.currentArea) {
+    db.settings.currentArea = prev;
+    resetModelViewer();
+  }
+  closeModelView();
+  renderReviewSheet();
+  openSheet('reviewSheet');
 }
 
 function bindCloudEvents() {
@@ -8890,12 +9314,27 @@ function bindCloudEvents() {
 
   const reviewList = $('#reviewList');
   if (reviewList) reviewList.addEventListener('click', async (e) => {
-    const btn = (e.target && typeof e.target.closest === 'function') ? e.target.closest('button[data-review-action]') : null;
+    if (!e.target || typeof e.target.closest !== 'function') return;
+    const viewBtn = e.target.closest('button[data-review-3d]');
+    if (viewBtn) {
+      await cloudRunButton(viewBtn, async () => { await cloudOpenReview3D(viewBtn.getAttribute('data-review-3d')); });
+      return;
+    }
+    const btn = e.target.closest('button[data-review-action]');
     if (!btn) return;
     await cloudRunButton(btn, async () => {
-      await cloudReviewAction(btn.getAttribute('data-record-id'), btn.getAttribute('data-review-action'));
+      await cloudReviewAction(btn.getAttribute('data-record-id'), btn.getAttribute('data-review-action'), btn.getAttribute('data-allow-conflicts') === '1');
     });
   });
+  const reviewFilterEl = $('#reviewFilter');
+  if (reviewFilterEl) reviewFilterEl.addEventListener('click', (e) => {
+    const b = (e.target && typeof e.target.closest === 'function') ? e.target.closest('button[data-review-filter]') : null;
+    if (!b) return;
+    reviewFilter = String(b.getAttribute('data-review-filter') || 'pending');
+    renderReviewSheet();
+  });
+  const reviewExit = $('#modelReviewExitBtn');
+  if (reviewExit) reviewExit.addEventListener('click', () => exitReview3D());
 
   const initBtn = $('#cloudInitBtn');
   if (initBtn) initBtn.addEventListener('click', () => cloudRunButton(initBtn, async () => {
@@ -8939,9 +9378,13 @@ function bindCloudEvents() {
   if (pullRecBtn) pullRecBtn.addEventListener('click', () => cloudRunButton(pullRecBtn, async () => {
     if (!cloudConfigured()) throw new Error('请先填写云端地址和团队码，并保存连接');
     if (!cloudCfg().adminPassword) throw new Error('请先填写云端管理口令，并保存连接');
-    const res = await cloudApi('/api/records?status=approved', { method: 'GET', withAdmin: true });
+    // v1.20.0: 拉取「正式版」而不是 /api/records?status=approved —— 正式版是唯一权威数据，
+    // 即使工人正在提交新修改（待审核），已通过的旧正式版仍然有效、也能被合并。
+    const res = await cloudApi('/api/formal', { method: 'GET' });
     const m = cloudMergeRecords(res.records || []);
-    cloudSetStatus('云端已审核日报 ' + (res.count || 0) + ' 条：新增 ' + m.added + '、更新 ' + m.updated + '、跳过 ' + m.skipped + '（本地较新或重复）', 'ok');
+    try { await cloudFetchFormal(); } catch (e) {}
+    try { if (state.form) refreshTodayUI(); } catch (e) {}
+    cloudSetStatus('云端已审核日报 ' + (res.count || 0) + ' 条（正式版）：新增 ' + m.added + '、更新 ' + m.updated + '、跳过 ' + m.skipped + '（本地较新或重复）', 'ok');
     toast('已拉取已审核日报：新增 ' + m.added + '，更新 ' + m.updated);
   }));
 
@@ -9037,6 +9480,7 @@ function init() {
   bindV110Events();
   bindV113Events();
   bindV115Events();
+  bindWizardEvents();
   bindCloudEvents();
   initKeyboardGuard();
   applyDisplayPrefs();

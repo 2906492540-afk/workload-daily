@@ -1,4 +1,4 @@
-// Cloudflare Worker + D1：606队施工日报 云端同步后端
+// Cloudflare Worker + D1：606队施工日报 云端同步后端（v1.20.0）
 // 路由：
 //   GET  /api/health
 //   POST /api/team/check             { teamCode }
@@ -6,12 +6,15 @@
 //   POST /api/admin/login            headers: X-Team-Code, X-Admin-Password
 //   POST /api/admin/password         headers + { newPassword }
 //   POST /api/admin/team-code        headers + { newTeamCode }
-//   POST /api/submit                 header: X-Team-Code + { deviceId, records:[...] }
-//   GET  /api/records?status=...      headers: X-Team-Code, X-Admin-Password（管理员查看，含审核状态）
-//   POST /api/review                 headers + { recordId, decision:'approve'|'reject', note? }
+//   POST /api/submit                 header: X-Team-Code + { deviceId, records:[{id,date,updatedAt,baseVersion,payload}] }
+//   GET  /api/records?status=...      headers: X-Team-Code, X-Admin-Password（管理员：待审/已通过/已驳回/全部，含正式旧版与冲突）
+//   POST /api/review                 headers + { recordId, version?, decision:'approve'|'reject', note?, allowConflicts? }
+//   GET  /api/formal                 header: X-Team-Code（团队正式版缓存：只返回已通过版本）
 //   POST /api/status                 header: X-Team-Code + { deviceId }（工人端查看自己的审核结果）
 //   GET  /api/config                 header: X-Team-Code
 //   PUT  /api/config                 headers + { config }
+// 规则：已通过版本存 formal_records（唯一正式数据）；修改已通过日报会形成新的待审核版本，通过前正式版不变；
+//       冲突：同一构件（3D part id）出现在其它已通过日报 = duplicate；基于旧正式版本提交 = stale。
 // 说明：X-Team-Code / X-Admin-Password 的值由前端 encodeURIComponent 编码（可含中文）。
 
 const MAX_BODY = 512 * 1024;
@@ -41,11 +44,12 @@ function respond(env, request, status, data) {
   return json(data, status, corsHeaders(env, request));
 }
 
-function httpError(status, code, message) {
+function httpError(status, code, message, extra) {
   const e = new Error(message || code);
   e.status = status;
   e.code = code;
   e.expose = true;
+  if (extra) Object.assign(e, extra);
   return e;
 }
 
@@ -164,11 +168,94 @@ function teamPublic(team) {
   };
 }
 
+function safeJson(text, fallback) {
+  if (!text) return fallback;
+  try { return JSON.parse(text); } catch (e) { return fallback; }
+}
+
+async function loadFormalRows(env, teamCode) {
+  let res;
+  try {
+    res = await env.DB.prepare('SELECT * FROM formal_records WHERE team_code = ? ORDER BY date ASC, record_id ASC LIMIT 2000').bind(teamCode).all();
+  } catch (e) {
+    throw httpError(500, 'DB_ERROR', '读取云端正式版失败，请稍后再试');
+  }
+  return (res && Array.isArray(res.results)) ? res.results : [];
+}
+
+async function loadSubmissionRows(env, teamCode) {
+  let res;
+  try {
+    res = await env.DB.prepare('SELECT * FROM submissions WHERE team_code = ? ORDER BY uploaded_at ASC, record_id ASC LIMIT 2000').bind(teamCode).all();
+  } catch (e) {
+    throw httpError(500, 'DB_ERROR', '读取云端日报失败，请稍后再试');
+  }
+  return (res && Array.isArray(res.results)) ? res.results : [];
+}
+
+function rowVersion(row) { const n = Number(row && row.version); return Number.isFinite(n) ? n : 0; }
+function rowBaseVersion(row) { const n = Number(row && row.base_version); return Number.isFinite(n) ? n : 0; }
+function rowConflicts(row) { const v = safeJson(row && row.conflicts_json, []); return Array.isArray(v) ? v : []; }
+
+// 正式数据冲突检测：只把「3D 构件编号(part id)」在不同已通过版本中重复视为 duplicate。
+// 工作量编号（works.codes）允许多个同编号构件分多天安装（BOM qty>1），不判冲突。
+function detectConflicts(payload, date, recordId, formalRows, baseVersion, formalVersion) {
+  const conflicts = [];
+  const p = payload && typeof payload === 'object' ? payload : {};
+  if (formalVersion > 0 && Number(baseVersion) < formalVersion) {
+    conflicts.push({ type: 'stale', formalVersion, baseVersion: Number(baseVersion) || 0 });
+  }
+  const parts = Array.isArray(p.parts) ? p.parts : [];
+  const ids = [];
+  const seen = new Set();
+  for (const part of parts) {
+    if (!part || typeof part !== 'object') continue;
+    const id = String(part.id || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    ids.push({ id, mark: String(part.mark || ''), spec: String(part.spec || '') });
+  }
+  if (ids.length) {
+    const byId = new Map();
+    for (const f of (formalRows || [])) {
+      if (!f || String(f.record_id) === String(recordId)) continue;
+      const fp = safeJson(f.payload_json, null);
+      if (!fp || !Array.isArray(fp.parts)) continue;
+      for (const part of fp.parts) {
+        if (!part || typeof part !== 'object') continue;
+        const id = String(part.id || '').trim();
+        if (!id) continue;
+        if (!byId.has(id)) byId.set(id, []);
+        byId.get(id).push({
+          date: String(f.date || fp.date || ''),
+          recordId: String(f.record_id || '')
+        });
+      }
+    }
+    for (const it of ids) {
+      const hits = byId.get(it.id);
+      if (!hits) continue;
+      for (const h of hits.slice(0, 6)) {
+        conflicts.push({ type: 'duplicate', kind: 'part', key: it.id, mark: it.mark, spec: it.spec, date: h.date, recordId: h.recordId });
+      }
+    }
+  }
+  return conflicts;
+}
+
+function syncStale(conflicts, formalVersion, baseVersion) {
+  const out = (conflicts || []).filter(c => c && c.type !== 'stale');
+  if (formalVersion > 0 && Number(baseVersion) < formalVersion) {
+    out.unshift({ type: 'stale', formalVersion, baseVersion: Number(baseVersion) || 0 });
+  }
+  return out;
+}
+
 async function handle(request, env, path) {
   const method = request.method.toUpperCase();
 
   if (path === '/api/health' && method === 'GET') {
-    return respond(env, request, 200, { ok: true, service: 'workload-cloud', version: 1, time: new Date().toISOString() });
+    return respond(env, request, 200, { ok: true, service: 'workload-cloud', version: 2, time: new Date().toISOString() });
   }
 
   if (path === '/api/team/check' && method === 'POST') {
@@ -231,7 +318,8 @@ async function handle(request, env, path) {
     try {
       await env.DB.batch([
         env.DB.prepare('UPDATE teams SET team_code = ?, updated_at = ? WHERE team_code = ?').bind(newCode, now, team.team_code),
-        env.DB.prepare('UPDATE submissions SET team_code = ? WHERE team_code = ?').bind(newCode, team.team_code)
+        env.DB.prepare('UPDATE submissions SET team_code = ? WHERE team_code = ?').bind(newCode, team.team_code),
+        env.DB.prepare('UPDATE formal_records SET team_code = ? WHERE team_code = ?').bind(newCode, team.team_code)
       ]);
     } catch (e) {
       throw httpError(500, 'DB_ERROR', '更换团队码失败，请稍后再试');
@@ -247,34 +335,64 @@ async function handle(request, env, path) {
     if (list.length > MAX_RECORDS_PER_SUBMIT) throw httpError(400, 'TOO_MANY_RECORDS', `一次最多上传 ${MAX_RECORDS_PER_SUBMIT} 条日报`);
     const deviceId = String(body.deviceId || '').slice(0, 80);
     const now = new Date().toISOString();
+    const formalRows = await loadFormalRows(env, team.team_code);
+    const formalMap = new Map();
+    for (const f of formalRows) formalMap.set(String(f.record_id), f);
+    const subRows = await loadSubmissionRows(env, team.team_code);
+    const subMap = new Map();
+    for (const s of subRows) subMap.set(String(s.record_id), s);
+    const results = [];
     const stmts = [];
-    for (const item of list) {
-      const rec = item && (item.payload || item.record || item);
-      if (!rec || typeof rec !== 'object' || Array.isArray(rec)) throw httpError(400, 'BAD_RECORD', '日报数据格式不正确');
-      const id = validRecordId((item && item.id) || rec.id);
-      const date = validDate((item && item.date) || rec.date);
-      if (!id || !date) throw httpError(400, 'BAD_RECORD', '日报缺少有效的编号或日期');
-      const payloadJson = JSON.stringify(rec);
-      if (payloadJson.length > MAX_PAYLOAD) throw httpError(413, 'RECORD_TOO_LARGE', '单条日报过大');
-      const updatedAt = Number((item && item.updatedAt) != null ? item.updatedAt : (rec.updatedAt || 0));
-      const cu = Number.isFinite(updatedAt) ? Math.trunc(updatedAt) : 0;
-      // 审核流程：新提交=待审核；工人修改后重新上传（updatedAt 更大）=重新回到待审核；未修改重复上传不改变审核结果。
-      stmts.push(env.DB.prepare(
-        'INSERT INTO submissions (team_code, record_id, date, payload_json, client_updated_at, uploaded_at, device_id, status, reviewed_at, review_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
-        'ON CONFLICT(team_code, record_id) DO UPDATE SET date = excluded.date, payload_json = excluded.payload_json, uploaded_at = excluded.uploaded_at, device_id = excluded.device_id, ' +
-        'status = CASE WHEN excluded.client_updated_at > submissions.client_updated_at THEN excluded.status ELSE submissions.status END, ' +
-        'reviewed_at = CASE WHEN excluded.client_updated_at > submissions.client_updated_at THEN excluded.reviewed_at ELSE submissions.reviewed_at END, ' +
-        'review_note = CASE WHEN excluded.client_updated_at > submissions.client_updated_at THEN excluded.review_note ELSE submissions.review_note END, ' +
-        'client_updated_at = excluded.client_updated_at ' +
-        'WHERE excluded.client_updated_at >= submissions.client_updated_at'
-      ).bind(team.team_code, id, date, payloadJson, cu, now, deviceId, 'pending', '', ''));
-    }
+    let skipped = 0;
     try {
-      await env.DB.batch(stmts);
+      for (const item of list) {
+        const rec = item && (item.payload || item.record || item);
+        if (!rec || typeof rec !== 'object' || Array.isArray(rec)) throw httpError(400, 'BAD_RECORD', '日报数据格式不正确');
+        const id = validRecordId((item && item.id) || rec.id);
+        const date = validDate((item && item.date) || rec.date);
+        if (!id || !date) throw httpError(400, 'BAD_RECORD', '日报缺少有效的编号或日期');
+        const payloadJson = JSON.stringify(rec);
+        if (payloadJson.length > MAX_PAYLOAD) throw httpError(413, 'RECORD_TOO_LARGE', '单条日报过大');
+        const updatedAt = Number((item && item.updatedAt) != null ? item.updatedAt : (rec.updatedAt || 0));
+        const cu = Number.isFinite(updatedAt) ? Math.trunc(updatedAt) : 0;
+        const existing = subMap.get(id) || null;
+        const formal = formalMap.get(id) || null;
+        const formalVersion = rowVersion(formal);
+        if (existing && cu < Number(existing.client_updated_at || 0)) {
+          skipped++;
+          continue;
+        }
+        if (existing && cu === Number(existing.client_updated_at || 0)) {
+          skipped++;
+          results.push({
+            recordId: id, date, status: existing.status || 'pending', version: rowVersion(existing),
+            baseVersion: rowBaseVersion(existing), formalVersion, conflicts: rowConflicts(existing), skipped: true
+          });
+          continue;
+        }
+        const baseVersion = (item && item.baseVersion !== undefined && item.baseVersion !== null)
+          ? Math.max(0, Number(item.baseVersion) || 0) : formalVersion;
+        const version = Math.max(Number(existing ? existing.version || 0 : 0), formalVersion) + 1;
+        const conflicts = detectConflicts(rec, date, id, formalRows, baseVersion, formalVersion);
+        const conflictsJson = JSON.stringify(conflicts);
+        if (!existing) {
+          stmts.push(env.DB.prepare(
+            'INSERT INTO submissions (team_code, record_id, date, payload_json, client_updated_at, uploaded_at, device_id, status, reviewed_at, review_note, version, base_version, conflicts_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          ).bind(team.team_code, id, date, payloadJson, cu, now, deviceId, 'pending', '', '', version, baseVersion, conflictsJson));
+        } else {
+          stmts.push(env.DB.prepare(
+            'UPDATE submissions SET date = ?, payload_json = ?, client_updated_at = ?, uploaded_at = ?, device_id = ?, status = ?, reviewed_at = ?, review_note = ?, version = ?, base_version = ?, conflicts_json = ? WHERE team_code = ? AND record_id = ?'
+          ).bind(date, payloadJson, cu, now, deviceId, 'pending', '', '', version, baseVersion, conflictsJson, team.team_code, id));
+        }
+        subMap.set(id, { team_code: team.team_code, record_id: id, date, payload_json: payloadJson, client_updated_at: cu, uploaded_at: now, device_id: deviceId, status: 'pending', reviewed_at: '', review_note: '', version, base_version: baseVersion, conflicts_json: conflictsJson });
+        results.push({ recordId: id, date, status: 'pending', version, baseVersion, formalVersion, conflicts });
+      }
+      if (stmts.length) await env.DB.batch(stmts);
     } catch (e) {
+      if (e && e.expose) throw e;
       throw httpError(500, 'DB_ERROR', '上传失败，请稍后再试');
     }
-    return respond(env, request, 200, { ok: true, accepted: stmts.length, uploadedAt: now });
+    return respond(env, request, 200, { ok: true, accepted: results.length, uploadedAt: now, results });
   }
 
   if (path === '/api/records' && method === 'GET') {
@@ -282,37 +400,71 @@ async function handle(request, env, path) {
     const url = new URL(request.url);
     const since = String(url.searchParams.get('since') || '').trim();
     const wantStatus = String(url.searchParams.get('status') || '').trim().toLowerCase();
-    let rows;
-    try {
-      rows = await env.DB.prepare('SELECT record_id, date, payload_json, client_updated_at, uploaded_at, device_id, status, reviewed_at, review_note FROM submissions WHERE team_code = ? ORDER BY uploaded_at ASC, record_id ASC LIMIT 2000').bind(team.team_code).all();
-    } catch (e) {
-      throw httpError(500, 'DB_ERROR', '读取云端日报失败，请稍后再试');
-    }
-    const list = (rows && Array.isArray(rows.results)) ? rows.results : [];
+    const formalRows = await loadFormalRows(env, team.team_code);
+    const subRows = await loadSubmissionRows(env, team.team_code);
+    const formalMap = new Map();
+    for (const f of formalRows) formalMap.set(String(f.record_id), f);
     const counts = { pending: 0, approved: 0, rejected: 0 };
     const all = [];
-    for (const row of list) {
+    for (const row of subRows) {
       if (since && !(String(row.uploaded_at || '') > since)) continue;
-      let payload = null;
-      try { payload = JSON.parse(row.payload_json); } catch (e) { payload = null; }
+      const rid = String(row.record_id || '');
+      const formal = formalMap.get(rid) || null;
+      const formalVersion = rowVersion(formal);
+      let payload = safeJson(row.payload_json, null);
       if (!payload) continue;
       const st = (row.status === 'approved' || row.status === 'rejected') ? row.status : 'pending';
-      if (st === 'pending') counts.pending++; else if (st === 'approved') counts.approved++; else counts.rejected++;
+      let status = st;
+      if (st === 'approved' && formal) {
+        payload = safeJson(formal.payload_json, payload) || payload;
+      }
+      if (st === 'pending') {
+        // 审核时正式版可能已变化：实时重算冲突，避免审核到过期信息
+        payload = safeJson(row.payload_json, payload) || payload;
+      }
+      const payloadDate = validDate(payload.date) || row.date;
+      const conflicts = st === 'pending'
+        ? detectConflicts(payload, payloadDate, rid, formalRows, rowBaseVersion(row), formalVersion)
+        : rowConflicts(row);
+      if (status === 'pending') counts.pending++; else if (status === 'approved') counts.approved++; else counts.rejected++;
       all.push({
-        recordId: row.record_id,
-        date: row.date,
+        recordId: rid,
+        date: payloadDate,
         payload,
         updatedAt: Number(row.client_updated_at) || 0,
         uploadedAt: row.uploaded_at || '',
         deviceId: row.device_id || '',
-        status: st,
+        status,
         reviewedAt: row.reviewed_at || '',
-        reviewNote: row.review_note || ''
+        reviewNote: row.review_note || '',
+        version: status === 'approved' && formal ? rowVersion(formal) : rowVersion(row),
+        baseVersion: rowBaseVersion(row),
+        formalVersion,
+        conflicts,
+        formalPayload: formal ? safeJson(formal.payload_json, null) : null
       });
     }
     const records = (wantStatus && wantStatus !== 'all' && ['pending', 'approved', 'rejected'].includes(wantStatus))
       ? all.filter(r => r.status === wantStatus) : all;
     return respond(env, request, 200, { ok: true, teamName: team.team_name || '', records, count: records.length, counts });
+  }
+
+  if (path === '/api/formal' && method === 'GET') {
+    const team = await requireTeam(request, env);
+    const formalRows = await loadFormalRows(env, team.team_code);
+    const records = [];
+    for (const f of formalRows) {
+      const payload = safeJson(f.payload_json, null);
+      if (!payload) continue;
+      records.push({
+        recordId: String(f.record_id || ''),
+        date: validDate(payload.date) || String(f.date || ''),
+        payload,
+        version: rowVersion(f),
+        approvedAt: f.approved_at || ''
+      });
+    }
+    return respond(env, request, 200, { ok: true, teamName: team.team_name || '', records, count: records.length });
   }
 
   if (path === '/api/review' && method === 'POST') {
@@ -322,22 +474,62 @@ async function handle(request, env, path) {
     const decision = String(body.decision || '').trim().toLowerCase();
     if (!rid) throw httpError(400, 'BAD_RECORD_ID', '缺少要审核的日报编号');
     if (decision !== 'approve' && decision !== 'reject') throw httpError(400, 'BAD_DECISION', '审核操作只能是 approve 或 reject');
-    const status = decision === 'approve' ? 'approved' : 'rejected';
+    const formalRows = await loadFormalRows(env, team.team_code);
+    const formalMap = new Map();
+    for (const f of formalRows) formalMap.set(String(f.record_id), f);
+    const subRows = await loadSubmissionRows(env, team.team_code);
+    const row = subRows.find(r => String(r.record_id) === rid) || null;
+    if (!row) throw httpError(404, 'RECORD_NOT_FOUND', '该日报不在云端，可能尚未上传');
+    const formal = formalMap.get(rid) || null;
+    const formalVersion = rowVersion(formal);
+    const version = rowVersion(row);
+    if (body.version !== undefined && body.version !== null && Number(body.version) !== version) {
+      throw httpError(409, 'STALE_REVIEW', '这条日报已有新变化，请刷新列表后再审核', { conflicts: [], version: rowVersion(row), formalVersion });
+    }
     const note = String(body.note || '').trim().slice(0, 300);
     const now = new Date().toISOString();
-    let existing = null;
-    try {
-      existing = await env.DB.prepare('SELECT record_id, status FROM submissions WHERE team_code = ? AND record_id = ?').bind(team.team_code, rid).first();
-    } catch (e) {
-      throw httpError(500, 'DB_ERROR', '审核失败，请稍后再试');
+    if (decision === 'reject') {
+      try {
+        await env.DB.prepare('UPDATE submissions SET status = ?, reviewed_at = ?, review_note = ?, conflicts_json = ? WHERE team_code = ? AND record_id = ?')
+          .bind('rejected', now, note, row.conflicts_json || '[]', team.team_code, rid).run();
+      } catch (e) {
+        throw httpError(500, 'DB_ERROR', '保存审核结果失败，请稍后再试');
+      }
+      return respond(env, request, 200, { ok: true, recordId: rid, status: 'rejected', reviewedAt: now, reviewNote: note, version, formalVersion });
     }
-    if (!existing) throw httpError(404, 'RECORD_NOT_FOUND', '该日报不在云端，可能尚未上传');
+    // approve
+    if (row.status === 'approved' && formal && formalVersion === version) {
+      return respond(env, request, 200, { ok: true, recordId: rid, status: 'approved', reviewedAt: row.reviewed_at || now, reviewNote: row.review_note || '', version, formalVersion, conflicts: rowConflicts(row), unchanged: true });
+    }
+    const payload = safeJson(row.payload_json, null);
+    if (!payload) throw httpError(400, 'BAD_RECORD', '日报内容无法解析');
+    const payloadDate = validDate(payload.date) || row.date;
+    const conflicts = detectConflicts(payload, payloadDate, rid, formalRows, rowBaseVersion(row), formalVersion);
+    const stale = conflicts.filter(c => c.type === 'stale');
+    if (stale.length) {
+      throw httpError(409, 'STALE_DATA', '工人基于旧版本提交，请驳回并让工人刷新后重新提交', { conflicts, version, formalVersion });
+    }
+    if (conflicts.length && body.allowConflicts !== true) {
+      throw httpError(409, 'REVIEW_CONFLICTS', '与已通过的日报存在重复构件，请核对后驳回或选择「仍然通过」', { conflicts, version, formalVersion });
+    }
+    if (version <= formalVersion) {
+      throw httpError(409, 'STALE_REVIEW', '这条日报已有更新版本，请刷新列表后再审核', { conflicts, version, formalVersion });
+    }
     try {
-      await env.DB.prepare('UPDATE submissions SET status = ?, reviewed_at = ?, review_note = ? WHERE team_code = ? AND record_id = ?').bind(status, now, note, team.team_code, rid).run();
+      if (!formal) {
+        await env.DB.prepare('INSERT INTO formal_records (team_code, record_id, date, payload_json, version, approved_at) VALUES (?, ?, ?, ?, ?, ?)')
+          .bind(team.team_code, rid, payloadDate, row.payload_json, version, now).run();
+      } else {
+        await env.DB.prepare('UPDATE formal_records SET date = ?, payload_json = ?, version = ?, approved_at = ? WHERE team_code = ? AND record_id = ?')
+          .bind(payloadDate, row.payload_json, version, now, team.team_code, rid).run();
+      }
+      await env.DB.prepare('UPDATE submissions SET status = ?, reviewed_at = ?, review_note = ?, conflicts_json = ? WHERE team_code = ? AND record_id = ?')
+        .bind('approved', now, note, JSON.stringify(conflicts), team.team_code, rid).run();
     } catch (e) {
+      if (e && e.expose) throw e;
       throw httpError(500, 'DB_ERROR', '保存审核结果失败，请稍后再试');
     }
-    return respond(env, request, 200, { ok: true, recordId: rid, status, reviewedAt: now, reviewNote: note });
+    return respond(env, request, 200, { ok: true, recordId: rid, status: 'approved', reviewedAt: now, reviewNote: note, version, formalVersion: version, conflicts });
   }
 
   if (path === '/api/status' && method === 'POST') {
@@ -345,29 +537,46 @@ async function handle(request, env, path) {
     const body = await readJson(request);
     const deviceId = String(body.deviceId || '').trim().slice(0, 80);
     if (!deviceId) throw httpError(400, 'DEVICE_REQUIRED', '缺少设备编号');
-    let rows;
-    try {
-      rows = await env.DB.prepare('SELECT record_id, date, payload_json, client_updated_at, uploaded_at, device_id, status, reviewed_at, review_note FROM submissions WHERE team_code = ? ORDER BY uploaded_at ASC, record_id ASC LIMIT 2000').bind(team.team_code).all();
-    } catch (e) {
-      throw httpError(500, 'DB_ERROR', '读取审核状态失败，请稍后再试');
-    }
-    const list = (rows && Array.isArray(rows.results)) ? rows.results : [];
+    const formalRows = await loadFormalRows(env, team.team_code);
+    const formalMap = new Map();
+    for (const f of formalRows) formalMap.set(String(f.record_id), f);
+    const subRows = await loadSubmissionRows(env, team.team_code);
     const items = [];
-    for (const row of list) {
+    for (const row of subRows) {
       if (String(row.device_id || '') !== deviceId) continue;
+      const rid = String(row.record_id || '');
+      const formal = formalMap.get(rid) || null;
+      const formalVersion = rowVersion(formal);
       const st = (row.status === 'approved' || row.status === 'rejected') ? row.status : 'pending';
+      let conflicts = rowConflicts(row);
+      let payload = null;
+      if (st === 'pending') {
+        payload = safeJson(row.payload_json, null);
+        if (payload) conflicts = detectConflicts(payload, validDate(payload.date) || row.date, rid, formalRows, rowBaseVersion(row), formalVersion);
+      } else {
+        const wantPayload = st === 'approved' && formal ? safeJson(formal.payload_json, null) : null;
+        if (wantPayload) conflicts = detectConflicts(wantPayload, validDate(wantPayload.date) || row.date, rid, formalRows, rowBaseVersion(row), formalVersion - 1);
+        else conflicts = [];
+      }
       items.push({
-        recordId: row.record_id,
+        recordId: rid,
         date: row.date,
         status: st,
         reviewedAt: row.reviewed_at || '',
         reviewNote: row.review_note || '',
         updatedAt: Number(row.client_updated_at) || 0,
-        uploadedAt: row.uploaded_at || ''
+        uploadedAt: row.uploaded_at || '',
+        version: rowVersion(row),
+        baseVersion: rowBaseVersion(row),
+        formalVersion,
+        conflicts
       });
     }
-    const counts = { pending: 0, approved: 0, rejected: 0 };
-    for (const it of items) counts[it.status]++;
+    const counts = { pending: 0, approved: 0, rejected: 0, conflicts: 0 };
+    for (const it of items) {
+      counts[it.status]++;
+      if (it.status === 'pending' && it.conflicts && it.conflicts.length) counts.conflicts++;
+    }
     return respond(env, request, 200, { ok: true, teamName: team.team_name || '', items, count: items.length, counts });
   }
 
@@ -414,10 +623,14 @@ export default {
       const status = (err && err.status) || 500;
       const code = (err && err.code) || 'SERVER_ERROR';
       const message = (err && err.expose) ? err.message : '云端服务暂时不可用，请稍后再试';
+      const extra = {};
+      if (err && err.conflicts) extra.conflicts = err.conflicts;
+      if (err && err.version !== undefined) extra.version = err.version;
+      if (err && err.formalVersion !== undefined) extra.formalVersion = err.formalVersion;
       if (!err || !err.expose) {
         try { console.error('worker error', err && err.stack || err); } catch (e) {}
       }
-      return json({ ok: false, code, error: message }, status, cors);
+      return json(Object.assign({ ok: false, code, error: message }, extra), status, cors);
     }
   }
 };

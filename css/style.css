@@ -1329,3 +1329,64 @@ body.admin-locked { overflow: hidden; }
 #reviewSheet .sheet { max-height: 88vh; overflow-y: auto; }
 [data-theme="dark"] .review-card { background: #1b2723; }
 [data-theme="dark"] .review-card pre, [data-theme="dark"] .cloud-review-box { background: #111b18; }
+
+/* ================= v1.20.0 工人端 123 分步 / 审核改造 ================= */
+.wizard-card { padding: 8px 10px; }
+.wizard-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.wizard-step { display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 40px; padding: 6px 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--muted); font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.wizard-step i { width: 19px; height: 19px; border-radius: 50%; background: var(--brand-soft); color: var(--brand); font-style: normal; font-size: 11px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.wizard-step.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+.wizard-step.active i { background: #fff; color: var(--brand); }
+.wizard-step.done { color: var(--brand); }
+.wizard-step.done i { background: var(--brand); color: #fff; }
+[data-theme="dark"] .wizard-step { background: #1b2723; }
+[data-theme="dark"] .wizard-step.active { background: var(--brand); }
+
+.wizard-confirm { padding: 12px 14px; }
+.wizard-confirm .wc-title { font-weight: 700; font-size: 15px; margin-bottom: 4px; }
+.wizard-confirm .cloud-review-box { margin-top: 8px; }
+.wizard-confirm .cloud-review-reject { color: var(--danger); font-weight: 600; margin-top: 4px; }
+.wizard-confirm .cloud-review-tip { color: var(--muted); margin-top: 4px; }
+.wizard-confirm .cloud-review-box .warn { color: var(--warn); font-weight: 700; }
+
+/* 今日已选构件：只保留编号的紧凑 chips */
+.today-model-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.tm-chip { display: inline-flex; align-items: center; gap: 3px; padding: 4px 10px; border-radius: 999px; border: 1px solid #e7cf9a; background: #fff5dd; color: #7a5200; font-size: 13px; font-weight: 700; }
+.tm-chip em { font-style: normal; font-weight: 500; font-size: 11px; color: #9a7429; }
+.tm-chip.installed { border-color: #b7dcc4; background: #e8f5ec; color: #1d6b3c; }
+.tm-chip.installed em { color: #4f8b62; }
+[data-theme="dark"] .tm-chip { background: #3a2f17; border-color: #6b5322; color: #f2d28d; }
+[data-theme="dark"] .tm-chip em { color: #c9a968; }
+[data-theme="dark"] .tm-chip.installed { background: #183324; border-color: #2f5c41; color: #9be0b3; }
+
+/* 审核工作台 */
+.review-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 6px; }
+.review-filter { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--muted); font-size: 12.5px; font-weight: 600; }
+.review-filter.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+.rev-tag { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 6px; font-size: 11px; font-weight: 700; vertical-align: 1px; }
+.rev-tag.wait { background: var(--warn-soft); color: var(--warn); }
+.rev-tag.ok { background: #e3f3e8; color: #1d6b3c; }
+.rev-tag.rej { background: var(--danger-soft); color: var(--danger); }
+.review-card.has-conflict { border-color: #e6b8ae; box-shadow: 0 0 0 1px rgba(179, 58, 43, .12) inset; }
+.review-conflicts { margin-top: 6px; padding: 7px 9px; border-radius: 8px; background: #fff1ed; color: #8a2b1e; font-size: 12.5px; line-height: 1.5; }
+.review-conflicts b { display: block; margin-bottom: 2px; }
+.review-conflicts .rc-line { word-break: break-word; }
+.review-note { margin-top: 6px; font-size: 12.5px; color: var(--danger); }
+.review-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
+.review-actions .btn { flex: 1; min-width: 68px; }
+[data-theme="dark"] .review-conflicts { background: #3a211c; color: #f4b6a9; }
+[data-theme="dark"] .rev-tag.ok { background: #183324; color: #9be0b3; }
+[data-theme="dark"] .review-filter { background: #1b2723; }
+
+/* 3D 审核查看模式 */
+.model-review-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; background: #173f36; color: #fff; font-size: 12.5px; line-height: 1.4; }
+.model-review-banner b { font-weight: 600; flex: 1; min-width: 0; }
+.model-review-banner .btn { flex: none; color: #fff; border-color: rgba(255,255,255,.35); background: rgba(255,255,255,.12); }
+.model-page.review-mode .model-filter-row,
+.model-page.review-mode #modelTodayRow,
+.model-page.review-mode .model-leak-btn,
+.model-page.review-mode .model-tools-btn,
+.model-page.review-mode #modelCard,
+.model-page.review-mode #modelSeqBtn { display: none !important; }
+.model-page.review-mode .model-top .model-title { pointer-events: none; }
+.model-legend .lg-review { font-size: 12px; font-weight: 600; line-height: 1.4; display: inline-block; padding: 2px 6px; border-radius: 6px; background: rgba(255,255,255,.14); }
