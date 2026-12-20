@@ -1253,3 +1253,47 @@ html[data-theme="dark"] .worker-chip.active { background: var(--brand); border-c
 .model-filter-row .mf-axis-btn { flex: none; }
 .model-pick-hint { top: 92px !important; }
 .model-update-banner { top: 92px !important; }
+
+
+/* ===== v1.17.0 工人端 / 管理端拆分 ===== */
+body[data-role="worker"] .tabbar,
+body[data-role="worker"] #moreBtn,
+body[data-role="worker"] #workersManageBtn,
+body[data-role="worker"] #editMachineQuickBtn,
+body[data-role="worker"] #saveMachineQuickBtn,
+body[data-role="worker"] .mt-caret { display: none !important; }
+body[data-role="worker"] .main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
+body[data-role="worker"] .model-title,
+body[data-role="worker"] .area-badge { pointer-events: none; cursor: default; }
+body[data-role="worker"] .bar-tools .more-btn { display: none; }
+
+/* 管理端口令门 */
+body.admin-locked { overflow: hidden; }
+.admin-gate {
+  position: fixed; inset: 0; z-index: 9999;
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px; background: linear-gradient(160deg, #0f6b5c 0%, #0b3d35 100%);
+}
+.admin-gate-card {
+  width: 100%; max-width: 380px; background: var(--card, #fff);
+  border-radius: 16px; padding: 22px 20px; box-shadow: 0 12px 40px rgba(0,0,0,.28);
+  color: var(--ink, #1d2b27);
+}
+.ag-badge {
+  display: inline-block; padding: 3px 10px; border-radius: 999px;
+  background: #e3f2ee; color: #0f6b5c; font-size: 12px; font-weight: 700; margin-bottom: 8px;
+}
+.admin-gate-card h1 { font-size: 20px; margin: 0 0 6px; }
+.ag-sub { font-size: 13px; color: #5b6b66; margin: 0 0 14px; line-height: 1.5; }
+.ag-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; font-size: 13px; color: #33453f; }
+.ag-field input {
+  width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 16px;
+  border: 1px solid #cfd8d5; border-radius: 10px; background: #fff; color: inherit;
+}
+.ag-error { color: #b3261e; font-size: 13px; margin: 0 0 10px; }
+.ag-submit { width: 100%; margin-bottom: 10px; }
+.ag-hint { font-size: 12px; color: #6b7a75; line-height: 1.5; margin: 0 0 8px; }
+.ag-link { font-size: 13px; color: #0f6b5c; text-decoration: none; font-weight: 600; }
+[data-theme="dark"] .admin-gate-card { background: #1c2623; color: #e8efec; }
+[data-theme="dark"] .ag-field input { background: #24302c; border-color: #3b4a45; color: #e8efec; }
+[data-theme="dark"] .ag-sub, [data-theme="dark"] .ag-hint { color: #9fb0aa; }

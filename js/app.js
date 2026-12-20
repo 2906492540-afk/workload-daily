@@ -2,7 +2,11 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.16.0';
+const APP_VERSION = 'v1.17.0';
+const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
+const IS_WORKER = APP_ROLE === 'worker';
+const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
+const ADMIN_UNLOCK_KEY = 'workload-admin-unlocked';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -1252,7 +1256,8 @@ function loadToday(date) {
 
 function updateHeaderTitle() {
   const team = (state.form && state.form.team) || db.settings.team || '';
-  const title = team ? `${team}队施工日报` : '施工日报';
+  const baseTitle = team ? `${team}队施工日报` : '施工日报';
+  const title = IS_WORKER ? baseTitle : `${baseTitle} · 管理端`;
   $('#appTitle').textContent = title;
   document.title = title;
   const sub = $('#appbarSub');
@@ -1302,9 +1307,11 @@ function renderLaborWorkers() {
   if (!wrap || !state.form) return;
   const names = normalizeWorkers(db.settings.workerNames);
   const sel = normalizeWorkers(state.form.labor && state.form.labor.workers);
+  const box = wrap.closest('.workers-box');
+  if (box) box.hidden = IS_WORKER && !names.length;
   if (cnt) cnt.textContent = names.length ? `已选 ${sel.length}/${names.length}` : '未设置名单';
   if (!names.length) {
-    wrap.innerHTML = '<span class="hint">未设置名单，点「管理名单」添加</span>';
+    wrap.innerHTML = IS_WORKER ? '' : '<span class="hint">未设置名单，点「管理名单」添加</span>';
     return;
   }
   wrap.innerHTML = names.map(n => `<button type="button" class="worker-chip${sel.includes(n) ? ' active' : ''}" data-worker="${esc(n)}" aria-pressed="${sel.includes(n)}">${esc(n)}</button>`).join('');
@@ -8232,7 +8239,82 @@ function showMoreTabIfNeededForToday() {
 
 /* ================= 启动 ================= */
 
+
+/* ================= v1.17.0 工人端 / 管理端 ================= */
+function applyRoleUi() {
+  document.body.classList.add(IS_WORKER ? 'role-worker' : 'role-admin');
+  if (IS_WORKER) {
+    const saveCur = $('#saveMachineQuickBtn');
+    if (saveCur && saveCur.parentElement) saveCur.parentElement.hidden = true;
+    const hint = $('#machineHint');
+    if (hint) hint.textContent = '数量、小时用滚轮选择或点数字输入；点下方快捷名称可直接添加。';
+    const title = $('#modelTitle');
+    if (title) title.removeAttribute('title');
+  } else {
+    const t = $('#appTitle');
+    if (t) t.textContent = '606队施工日报 · 管理端';
+  }
+}
+
+function setupAdminGate() {
+  if (APP_ROLE !== 'admin') return;
+  let pass = '';
+  try { pass = localStorage.getItem(ADMIN_PASS_KEY) || ''; } catch (e) {}
+  let unlocked = false;
+  try { unlocked = sessionStorage.getItem(ADMIN_UNLOCK_KEY) === '1'; } catch (e) {}
+  if (pass && unlocked) return;
+  const setup = !pass;
+  const overlay = document.createElement('div');
+  overlay.id = 'adminGate';
+  overlay.className = 'admin-gate';
+  overlay.innerHTML = `
+    <div class="admin-gate-card">
+      <div class="ag-badge">管理端</div>
+      <h1>606队施工日报</h1>
+      <p class="ag-sub">${setup ? '首次进入管理端，请设置本机管理口令（至少 4 位）。' : '请输入管理口令进入管理端。'}</p>
+      <label class="ag-field"><span>${setup ? '设置口令' : '管理口令'}</span>
+        <input type="password" id="adminGatePass" autocomplete="new-password" placeholder="${setup ? '至少 4 位' : '输入口令'}">
+      </label>
+      ${setup ? '<label class="ag-field"><span>确认口令</span><input type="password" id="adminGatePass2" autocomplete="new-password" placeholder="再输一遍"></label>' : ''}
+      <div class="ag-error" id="adminGateError" hidden></div>
+      <button type="button" class="btn primary big ag-submit" id="adminGateSubmit">${setup ? '设置口令并进入' : '进入管理端'}</button>
+      <p class="ag-hint">口令只保存在本机浏览器；忘记口令需清除本站数据重新设置（会清空本机数据）。</p>
+      <a class="ag-link" href="./index.html">← 返回工人端</a>
+    </div>`;
+  document.body.appendChild(overlay);
+  document.body.classList.add('admin-locked');
+  const p1 = $('#adminGatePass');
+  const p2 = $('#adminGatePass2');
+  const err = $('#adminGateError');
+  const showErr = msg => { if (err) { err.textContent = msg; err.hidden = false; } };
+  const unlock = () => {
+    try { sessionStorage.setItem(ADMIN_UNLOCK_KEY, '1'); } catch (e) {}
+    overlay.remove();
+    document.body.classList.remove('admin-locked');
+  };
+  const submit = () => {
+    const v1 = p1 ? String(p1.value || '').trim() : '';
+    if (!v1) { showErr(setup ? '请设置管理口令' : '请输入管理口令'); return; }
+    if (setup) {
+      if (v1.length < 4) { showErr('口令至少 4 位'); return; }
+      const v2 = p2 ? String(p2.value || '').trim() : '';
+      if (v1 !== v2) { showErr('两次输入的口令不一致'); return; }
+      try { localStorage.setItem(ADMIN_PASS_KEY, v1); } catch (e) {}
+      unlock();
+      return;
+    }
+    if (v1 !== pass) { showErr('口令不正确，请重新输入'); if (p1) p1.select(); return; }
+    unlock();
+  };
+  const btn = $('#adminGateSubmit');
+  if (btn) btn.addEventListener('click', submit);
+  [p1, p2].forEach(el => { if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); }); });
+  if (p1) setTimeout(() => { try { p1.focus(); } catch (e) {} }, 30);
+}
+
 function init() {
+  applyRoleUi();
+  setupAdminGate();
   bindEvents();
   bindModelEvents();
   bindV18Events();

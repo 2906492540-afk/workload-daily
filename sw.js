@@ -1,9 +1,10 @@
-const VERSION = 'v1.16.0';
+const VERSION = 'v1.17.0';
 const CACHE = 'workload-' + VERSION;
 
 const ASSETS = [
   './',
   './index.html',
+  './admin.html',
   './manifest.webmanifest',
   './css/style.css',
   './js/app.js',
@@ -62,7 +63,7 @@ self.addEventListener('fetch', event => {
         return resp;
       }).catch(() => {
         if (req.mode === 'navigate') {
-          return caches.match('./index.html');
+          return caches.match(/admin\.html$/.test(url.pathname) ? './admin.html' : './index.html');
         }
         return new Response('离线状态下无法加载此资源', {
           status: 503,
