@@ -57,13 +57,12 @@
         <input type="hidden" id="teamInput">
       </div>
 
-      <div class="card day-fold" id="foldLabor">
-        <button type="button" class="day-fold-head" data-day-fold="labor" aria-expanded="false">
+      <div class="card day-block" id="foldLabor">
+        <div class="day-block-head">
           <span class="dfh-title">一、人工</span>
           <span class="dfh-sum" id="foldLaborSum"></span>
-          <span class="dfh-arrow">展开 ›</span>
-        </button>
-        <div class="day-fold-body" id="view-labor" hidden>
+        </div>
+        <div class="day-fold-body" id="view-labor">
         
               <div class="card">
                 <div class="card-head">
@@ -112,13 +111,12 @@
         </div>
       </div>
 
-      <div class="card day-fold" id="foldMachine">
-        <button type="button" class="day-fold-head" data-day-fold="machine" aria-expanded="false">
+      <div class="card day-block" id="foldMachine">
+        <div class="day-block-head">
           <span class="dfh-title">二、机具</span>
           <span class="dfh-sum" id="foldMachineSum"></span>
-          <span class="dfh-arrow">展开 ›</span>
-        </button>
-        <div class="day-fold-body" id="view-machine" hidden>
+        </div>
+        <div class="day-fold-body" id="view-machine">
         
               <div class="card">
                 <div class="card-head">
@@ -141,13 +139,12 @@
         </div>
       </div>
 
-      <div class="card day-fold" id="foldWorks">
-        <button type="button" class="day-fold-head" data-day-fold="works" aria-expanded="false">
+      <div class="card day-block" id="foldWorks">
+        <div class="day-block-head">
           <span class="dfh-title">三、工程量</span>
           <span class="dfh-sum" id="foldWorksSum"></span>
-          <span class="dfh-arrow">展开 ›</span>
-        </button>
-        <div class="day-fold-body" id="view-works" hidden>
+        </div>
+        <div class="day-fold-body" id="view-works">
         
         
               <div class="card model-box" id="todayModelBox">
@@ -342,8 +339,8 @@
           <div class="hint" id="modelSettingsStatus"></div>
           <p class="hint">3D 模型包约 3–8 MB，首次打开 3D 选件时联网下载，之后可离线使用；模型更新后如本地还是旧版本，工程量页和 3D 选件页都会提示「点此更新」。切换工段后，已装台账仍按各区域编号保存。</p>
         </div>
-        <details class="card admin-details" id="adminSettings">
-          <summary class="card-head summary-line"><h2>管理员设置</h2><span class="hint-inline">模板 · 人员 · 设备 · 任务类型 · 单位 · 版本</span></summary>
+        <div class="card admin-details" id="adminSettings">
+          <div class="card-head"><h2>管理员设置</h2><span class="hint-inline">模板 · 人员 · 设备 · 任务类型 · 单位 · 版本</span></div>
           <div class="admin-body">
   <div class="card" id="recommendedCard">
             <div class="card-head"><h2>推荐预制（按 M1–M5 模型图纸）</h2></div>
@@ -400,7 +397,7 @@
           </div>
   <div class="card">
             <div class="card-head"><h2>版本与回退</h2></div>
-            <p class="hint">当前版本：<b id="appVersionText">v1.15.0</b>（数据格式 v4）。有新版时本页顶部会出现更新提示；点「立即更新」会先保存草稿、只清理页面缓存并刷新，已下载的 3D 模型和本地数据不会丢。数据里保留了旧版 v1.2 兼容字段，回退旧版后仍可读取；如遇问题管理员可从代码仓库一键回退。</p>
+            <p class="hint">当前版本：<b id="appVersionText">v1.16.0</b>（数据格式 v4）。有新版时本页顶部会出现更新提示；点「立即更新」会先保存草稿、只清理页面缓存并刷新，已下载的 3D 模型和本地数据不会丢。数据里保留了旧版 v1.2 兼容字段，回退旧版后仍可读取；如遇问题管理员可从代码仓库一键回退。</p>
             <div class="btn-row">
               <button type="button" class="btn small" id="checkUpdateBtn">检查更新</button>
               <button type="button" class="btn small" id="showUpdateNotesBtn">查看更新内容</button>
@@ -429,11 +426,11 @@
               <li><b>3D 模型选件：</b>单指拖动旋转，双指缩放/平移；点主件查看信息并可「加入今日」，点连接件会自动选中它所属的主件；「批量」可一次多选主件一起加入今日；「清空」一键清除今日选件；当天选完后点「自动补漏」列出缺少的连接板/角钢/螺栓；勾选清单项，对应部位在 3D 里持续闪烁，点「加入所选」批量补入今日。蓝色未装、黄色今日已选、绿色已装；点绿色件可撤销已装。螺栓只汇总进日报，不单独计吨位。点「详情」可看安装位置、方向和配套连接件，并可定位。模型有新版本时顶部会出现更新提示。</li>
               <li><b>累计 / 数据 / 设置：</b>点右上角「更多」进入；备份和换手机前导出请到「更多 → 数据」。</li>
             </ol>
-            <p class="hint">版本 v1.15.0 · 纯本地离线应用，不会上传任何现场数据。</p>
+            <p class="hint">版本 v1.16.0 · 纯本地离线应用，不会上传任何现场数据。</p>
           </div>
         </div>
           </div>
-        </details>
+        </div>
       </div>
     </section>
   </main>
@@ -442,10 +439,6 @@
     <button type="button" class="tab active" data-view="today">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M5 8h14M5 8l-3 6a3.5 3.5 0 0 0 6 0L5 8zm14 0-3 6a3.5 3.5 0 0 0 6 0l-3-6M8 21h8"/></svg>
       <span>今日</span>
-    </button>
-    <button type="button" class="tab" data-view="model">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5zm0 0v20M3 7l9 5 9-5"/></svg>
-      <span>选件</span>
     </button>
     <button type="button" class="tab" data-view="more">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
@@ -577,17 +570,26 @@
     </div>
     <div class="model-stage">
       <canvas id="modelCanvas"></canvas>
+      <button type="button" class="btn mini model-leak-btn" id="modelLeakBtn">自动补漏</button>
       <button type="button" class="btn mini model-tools-btn" id="modelToolsBtn" aria-label="打开选件工具">工具<span class="tool-badge" id="modelToolsBadge" hidden>0</span></button>
       <div class="model-today-row" id="modelTodayRow">
           <span class="mr-label">今日已选</span>
           <div class="mr-chips" id="modelTodayChips"></div>
         </div>
+      <div class="model-filter-row">
+          <div class="mf-chips" id="modelFilterChips" role="tablist" aria-label="按状态筛选">
+            <button type="button" class="mf-chip active" data-mfilter="all">全部</button>
+            <button type="button" class="mf-chip" data-mfilter="rest">未装</button>
+            <button type="button" class="mf-chip" data-mfilter="today">今日已选</button>
+            <button type="button" class="mf-chip" data-mfilter="green">已装</button>
+          </div>
+          <button type="button" class="btn mini mf-axis-btn" id="modelSeqBtn" title="施工顺序分组">分组</button>
+        </div>
       <div id="modelToolsSheet" class="sheet-mask" hidden>
         <div class="sheet" role="dialog" aria-label="选件工具">
           <div class="sheet-head"><b>选件工具</b><button type="button" class="icon-btn" data-close-sheet="modelToolsSheet" aria-label="关闭">×</button></div>
           <div class="model-views">
-        <button type="button" class="btn mini primary" id="modelLeakBtn">自动补漏</button>
-        <button type="button" class="btn mini" id="modelBatchBtn">批量</button>
+                <button type="button" class="btn mini" id="modelBatchBtn">批量</button>
         <button type="button" class="btn mini" id="modelClearBtn">清空</button>
         <button type="button" class="btn mini" data-mview="iso">复位</button>
         <button type="button" class="btn mini" data-mview="top">顶视</button>
@@ -597,15 +599,7 @@
       <div class="model-search-wrap">
         <input type="search" id="modelSearchInput" class="model-search" placeholder="搜构件编号 / 规格（如 B-26、HN400）" autocomplete="off" aria-label="搜索构件">
         <div class="model-search-results" id="modelSearchResults" hidden></div>
-        <div class="model-filter-row">
-          <div class="mf-chips" id="modelFilterChips" role="tablist" aria-label="按状态筛选">
-            <button type="button" class="mf-chip active" data-mfilter="all">全部</button>
-            <button type="button" class="mf-chip" data-mfilter="rest">未装</button>
-            <button type="button" class="mf-chip" data-mfilter="today">今日已选</button>
-            <button type="button" class="mf-chip" data-mfilter="green">已装</button>
-          </div>
-          <button type="button" class="btn mini mf-axis-btn" id="modelSeqBtn" title="施工顺序分组">分组</button>
-        </div>
+        
         <div class="model-recent-row" id="modelRecentRow" hidden>
           <span class="mr-label">最近</span>
           <div class="mr-chips" id="modelRecentChips"></div>

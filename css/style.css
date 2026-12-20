@@ -1229,3 +1229,27 @@ html[data-theme="dark"] .worker-chip.active { background: var(--brand); border-c
 .task-adv{margin-top:6px;border-top:1px dashed var(--line);padding-top:6px}
 .task-adv summary{cursor:pointer;color:var(--muted);font-size:12px;font-weight:600}
 .task-adv-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px}
+
+
+/* ===== v1.16.0 工人视角精简：今日直铺、两页签、3D常显筛选、设置不折叠 ===== */
+.bottom-action { position: static !important; background: transparent !important; box-shadow: none !important; padding: 6px 0 24px !important; margin: 0 !important; }
+.more-btn, #moreBtn { display: none !important; }
+.tabbar .tab { flex: 1; }
+.card.day-block { padding: 0 !important; overflow: hidden; }
+.day-block-head { display: flex; align-items: center; gap: 8px; padding: 13px 14px; border-bottom: 1px solid var(--line); }
+.day-block-head .dfh-title { font-size: 16px; font-weight: 700; flex: none; }
+.day-block-head .dfh-sum { flex: 1; text-align: right; font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.day-block > .day-fold-body { padding: 12px 14px 14px !important; border-top: 0 !important; }
+.day-block > .day-fold-body > .card { border: 0 !important; box-shadow: none !important; padding: 0 !important; margin: 0 !important; background: transparent !important; }
+.day-block > #view-works > .card { border: 1px solid var(--line) !important; box-shadow: none !important; padding: 10px 12px !important; margin: 10px 0 0 !important; background: var(--card) !important; border-radius: 12px; }
+.admin-details > .admin-body { padding: 12px 14px 2px; }
+.admin-details > .admin-body > .card { box-shadow: none; border: 1px solid var(--line); margin-bottom: 10px; }
+.model-leak-btn { position: absolute; right: 74px; top: 8px; z-index: 6; }
+.model-tools-btn { right: 8px !important; top: 8px !important; }
+.model-today-row { right: 152px !important; }
+.model-filter-row { position: absolute !important; left: 8px !important; right: 8px !important; top: 46px !important; z-index: 5; display: flex; align-items: center; gap: 6px; padding: 0 !important; background: transparent !important; }
+.model-filter-row .mf-chips { flex: 1; min-width: 0; display: flex; gap: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.model-filter-row .mf-chip { flex: none; }
+.model-filter-row .mf-axis-btn { flex: none; }
+.model-pick-hint { top: 92px !important; }
+.model-update-banner { top: 92px !important; }
