@@ -10,8 +10,9 @@
 - 健康检查：`https://workload-cloud.workload606.workers.dev/api/health` → `{"ok":true,"service":"workload-cloud",...}`
 - D1 数据库：`workload-cloud`（binding 名 `DB`，表 `teams`、`submissions` 已建好）
 - 允许的网页来源：`https://2906492540-afk.github.io`
-- 团队码 `606` **尚未创建**：请管理员打开管理端 →「云同步」→ 填 Worker 地址 + 团队码 606 + 设置自己的云端管理口令 → 点「首次创建云端队伍」→「下发当前配置」。
-- 重新部署：`cd worker && npx wrangler deploy`；修改表结构：`npx wrangler d1 execute workload-cloud --remote --file=schema.sql`。
+- 团队码 `606` 已创建并已下发过云端配置；**v1.19.0 审核流已上线**（2026-12-20）。
+- v1.19.0 表结构迁移（已有库执行）：`ALTER TABLE submissions ADD COLUMN status TEXT NOT NULL DEFAULT 'pending';`、`ALTER TABLE submissions ADD COLUMN reviewed_at TEXT NOT NULL DEFAULT '';`、`ALTER TABLE submissions ADD COLUMN review_note TEXT NOT NULL DEFAULT '';`（新库直接执行 `worker/schema.sql` 即可）。
+- 重新部署：`cd worker && npx wrangler deploy`。
 
 ## 需要准备
 
@@ -41,7 +42,7 @@ npx wrangler deploy
 
 - `wrangler.toml` 里 `ALLOWED_ORIGINS` 默认 `"*"`，可改成 `"https://2906492540-afk.github.io"`（多个用英文逗号分隔）。
 - 以后改 Worker 代码后重新 `npx wrangler deploy`；改表结构需执行新的 SQL。
-- 自测（可选）：`node worker/test/worker.test.mjs` 会跑 48 项本地测试（使用内存 D1，不需要联网）。
+- 自测（可选）：`node worker/test/worker.test.mjs` 会跑 65 项本地测试（使用内存 D1，不需要联网）。
 
 ## 在应用里启用
 
@@ -49,7 +50,9 @@ npx wrangler deploy
 2. 填 Worker 地址（`https://xxx.workers.dev`，不要带 `/api`）、团队码（如 `606`）、云端管理口令（至少 6 位）→ 首次点「创建云端队伍」。
 3. 点「下发当前配置」（把人员名单、模板、机具/任务库、单位、预设等设为团队统一配置）；点「复制邀请链接」发到群里。
 4. 工人点邀请链接（`index.html?cloud=...&team=...`）→ 核对地址和团队码 → 点「保存并加入」。
-5. 工人每天在「今日」点「保存并生成日报」后自动上传；断网时顶部显示「云·待传N」，联网后自动补传；管理端可用「拉取云端日报」把各手机记录合并到本机（同一条记录按 `updatedAt` 取较新，本地较新不会被旧数据覆盖）。
+5. 工人每天在「今日」点「保存并生成日报」后自动上传；断网时顶部显示「云·待传N」，联网后自动补传。**上传的日报先进入「待审核」**（工人端顶部显示「云·待审N」，不计入正式历史台账与累计）。
+   - 管理端 →「云同步」→「审核云端日报（通过 / 驳回）」：查看每条日报摘要和全文，点「通过」后才会合并到管理端本机历史并计入累计；点「驳回」可填原因，工人端顶部显示「云·退回N」并展示原因；工人修改日报内容后重新保存会自动重新提交审核（再次变为待审核）。
+   - 管理端「拉取已审核日报并合并」只拉取 `approved` 的记录（同一条记录按 `updatedAt` 取较新，本地较新不会被旧数据覆盖）；审核已通过的记录无需再拉取（通过时已合并）。
 6. 管理端也可用「上传本机日报」把本机记录推到云端。
 
 ## 接口一览
@@ -62,8 +65,10 @@ npx wrangler deploy
 | POST | `/api/admin/login` | 校验管理员口令（请求头 `X-Team-Code`、`X-Admin-Password`） |
 | POST | `/api/admin/password` | 修改管理员口令（请求头 + `{newPassword}`） |
 | POST | `/api/admin/team-code` | 修改团队码（请求头 + `{newTeamCode}`，会同步迁移提交记录） |
-| POST | `/api/submit` | 工人端上传日报（`X-Team-Code` + `{deviceId, records:[{id, date, updatedAt, payload}]}`，每次 ≤50 条） |
-| GET | `/api/records?since=...` | 管理员拉取全部/增量日报（`X-Team-Code` + `X-Admin-Password`） |
+| POST | `/api/submit` | 工人端上传日报（`X-Team-Code` + `{deviceId, records:[{id, date, updatedAt, payload}]}`，每次 ≤50 条）；新上传/内容有修改的日报状态为 `pending`（待审核），未修改重复上传保留原审核状态 |
+| GET | `/api/records?status=pending\|approved\|rejected` | 管理员拉取日报（`X-Team-Code` + `X-Admin-Password`），可按审核状态过滤；返回 `status/reviewedAt/reviewNote/deviceId/counts` |
+| POST | `/api/review` | 管理员审核（请求头同上 + `{recordId, decision:'approve'\|'reject', note?}`） |
+| POST | `/api/status` | 工人端查询本设备审核状态（`X-Team-Code` + `{deviceId}`），返回 `items[{recordId,date,status,reviewedAt,reviewNote,updatedAt}]` |
 | GET | `/api/config` | 读取团队配置（`X-Team-Code`） |
 | PUT | `/api/config` | 下发团队配置（`X-Team-Code` + `X-Admin-Password` + `{config}`） |
 

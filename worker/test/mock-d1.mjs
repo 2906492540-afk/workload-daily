@@ -19,15 +19,18 @@ class MockStmt {
     if (/^SELECT .* FROM teams WHERE team_code = \?/i.test(this.sql)) {
       return this.db.teams.get(this.args[0]) || null;
     }
+    if (/^SELECT record_id, status FROM submissions WHERE team_code = \? AND record_id = \?/i.test(this.sql)) {
+      const row = this.db.submissions.get(`${this.args[0]}\u0000${this.args[1]}`);
+      return row ? { record_id: row.record_id, status: row.status || 'pending' } : null;
+    }
     throw new Error('mock unsupported first: ' + this.sql);
   }
   async all() {
-    if (/^SELECT record_id, date, payload_json, client_updated_at, uploaded_at FROM submissions WHERE team_code = \?/i.test(this.sql)) {
+    if (/^SELECT record_id, date, payload_json, client_updated_at, uploaded_at, device_id, status, reviewed_at, review_note FROM submissions WHERE team_code = \?/i.test(this.sql)) {
       let rows = [];
       for (const row of this.db.submissions.values()) {
         if (row.team_code !== this.args[0]) continue;
-        if (this.args.length > 1 && !(row.uploaded_at > this.args[1])) continue;
-        rows.push(row);
+        rows.push(Object.assign({ status: 'pending', reviewed_at: '', review_note: '', device_id: '' }, row));
       }
       rows.sort((a, b) => a.uploaded_at.localeCompare(b.uploaded_at) || a.record_id.localeCompare(b.record_id));
       return { results: rows.slice(0, 2000) };
@@ -73,12 +76,25 @@ class MockStmt {
       }
       return { success: true };
     }
-    if (/^INSERT INTO submissions \(team_code, record_id, date, payload_json, client_updated_at, uploaded_at, device_id\) VALUES/i.test(sql)) {
+    if (/^INSERT INTO submissions \(team_code, record_id, date, payload_json, client_updated_at, uploaded_at, device_id, status, reviewed_at, review_note\) VALUES/i.test(sql)) {
       const key = `${a[0]}\u0000${a[1]}`;
       const existing = this.db.submissions.get(key);
-      const row = { team_code: a[0], record_id: a[1], date: a[2], payload_json: a[3], client_updated_at: Number(a[4]) || 0, uploaded_at: a[5], device_id: a[6] };
-      if (existing && !(Number(a[4]) >= Number(existing.client_updated_at))) return { success: true, changes: 0 };
+      const cu = Number(a[4]) || 0;
+      if (existing && !(cu >= Number(existing.client_updated_at))) return { success: true, changes: 0 };
+      const newer = !existing || cu > Number(existing.client_updated_at);
+      const row = {
+        team_code: a[0], record_id: a[1], date: a[2], payload_json: a[3], client_updated_at: cu, uploaded_at: a[5], device_id: a[6],
+        status: newer ? (a[7] || 'pending') : (existing.status || 'pending'),
+        reviewed_at: newer ? (a[8] || '') : (existing.reviewed_at || ''),
+        review_note: newer ? (a[9] || '') : (existing.review_note || '')
+      };
       this.db.submissions.set(key, row);
+      return { success: true, changes: 1 };
+    }
+    if (/^UPDATE submissions SET status = \?, reviewed_at = \?, review_note = \? WHERE team_code = \? AND record_id = \?$/i.test(sql)) {
+      const row = this.db.submissions.get(`${a[3]}\u0000${a[4]}`);
+      if (!row) return { success: true, changes: 0 };
+      row.status = a[0]; row.reviewed_at = a[1]; row.review_note = a[2];
       return { success: true, changes: 1 };
     }
     if (/^UPDATE teams SET config_json = \?, config_updated_at = \?, updated_at = \? WHERE team_code = \?$/i.test(sql)) {

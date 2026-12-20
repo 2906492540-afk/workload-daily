@@ -1311,3 +1311,21 @@ body.admin-locked { overflow: hidden; }
 
 /* v1.18.0: ensure hidden cloud fields/ops really hide (label.field display:flex would override [hidden]) */
 #cloudSheet [hidden] { display: none !important; }
+
+/* v1.19.0: 云端日报审核 */
+.cloud-review-box { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--brand-soft); font-size: 12.5px; line-height: 1.55; }
+.cloud-review-box[hidden] { display: none !important; }
+.cloud-review-reject { margin-top: 4px; color: var(--danger); font-weight: 600; }
+.cloud-review-tip { margin-top: 4px; color: var(--muted); }
+.review-list { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.review-card { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--card); }
+.review-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.review-card-title { font-weight: 700; font-size: 14px; }
+.review-card-brief { margin-top: 4px; font-size: 12.5px; color: var(--muted); line-height: 1.5; word-break: break-word; }
+.review-card pre { margin: 6px 0 0; padding: 8px; background: var(--brand-soft); border-radius: 8px; font-family: inherit; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; max-height: 190px; overflow: auto; }
+.review-actions { display: flex; gap: 8px; margin-top: 8px; }
+.review-actions .btn { flex: 1; }
+.review-empty { text-align: center; color: var(--muted); font-size: 13px; padding: 18px 8px; line-height: 1.7; }
+#reviewSheet .sheet { max-height: 88vh; overflow-y: auto; }
+[data-theme="dark"] .review-card { background: #1b2723; }
+[data-theme="dark"] .review-card pre, [data-theme="dark"] .cloud-review-box { background: #111b18; }

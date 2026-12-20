@@ -86,7 +86,7 @@ async function main() {
 
   // update newer version accepted
   const rec2 = { id: 'rec-1', date: '2026-12-20', team: '606', labor: { people: 5 }, updatedAt: 200 };
-  r = await call(env, 'POST', '/api/submit', { team: '606', body: { records: [{ id: 'rec-1', date: '2026-12-20', updatedAt: 200, payload: rec2 }] } });
+  r = await call(env, 'POST', '/api/submit', { team: '606', body: { deviceId: 'devA', records: [{ id: 'rec-1', date: '2026-12-20', updatedAt: 200, payload: rec2 }] } });
   ok('submit newer accepted', r.status === 200 && env.DB.submissions.get('606\u0000rec-1').payload_json.includes('"people":5'));
   // older version ignored
   const rec3 = { id: 'rec-1', date: '2026-12-20', team: '606', labor: { people: 9 }, updatedAt: 50 };
@@ -95,7 +95,7 @@ async function main() {
 
   // second record
   const recB = { id: 'rec-2', date: '2026-12-19', team: '606', updatedAt: 100 };
-  r = await call(env, 'POST', '/api/submit', { team: '606', body: { records: [{ id: 'rec-2', date: '2026-12-19', updatedAt: 100, payload: recB }] } });
+  r = await call(env, 'POST', '/api/submit', { team: '606', body: { deviceId: 'devA', records: [{ id: 'rec-2', date: '2026-12-19', updatedAt: 100, payload: recB }] } });
   ok('submit second ok', r.status === 200 && env.DB.submissions.size === 2);
 
   // validation
@@ -119,6 +119,45 @@ async function main() {
   ok('records list ok', r.status === 200 && r.data.count === 2 && r.data.records.length === 2 && r.data.teamName === '606队');
   const r1 = r.data.records.find(x => x.recordId === 'rec-1');
   ok('records payload intact', r1 && r1.payload.labor.people === 5 && r1.date === '2026-12-20');
+
+  // review workflow
+  ok('new submissions default pending', r1 && r1.status === 'pending' && typeof r1.reviewedAt === 'string' && typeof r1.reviewNote === 'string');
+  r = await call(env, 'GET', '/api/records', { team: '606', password: 'secret6' });
+  ok('records includes counts', r.status === 200 && r.data.counts.pending === 2 && r.data.counts.approved === 0 && r.data.counts.rejected === 0);
+  r = await call(env, 'POST', '/api/status', { team: '606', body: { deviceId: 'devA' } });
+  ok('worker status lists own submissions', r.status === 200 && r.data.count === 2 && r.data.items.every(x => x.status === 'pending') && r.data.counts.pending === 2);
+  r = await call(env, 'POST', '/api/status', { team: '606', body: { deviceId: 'devB' } });
+  ok('worker status only own device', r.status === 200 && r.data.count === 0);
+  r = await call(env, 'POST', '/api/status', { team: '606', body: {} });
+  ok('worker status requires device', r.status === 400 && r.data.code === 'DEVICE_REQUIRED');
+  r = await call(env, 'POST', '/api/review', { team: '606', body: { recordId: 'rec-1', decision: 'approve' } });
+  ok('review requires admin 401', r.status === 401);
+  r = await call(env, 'POST', '/api/review', { team: '606', password: 'secret6', body: { recordId: 'rec-1', decision: 'maybe' } });
+  ok('review bad decision 400', r.status === 400 && r.data.code === 'BAD_DECISION');
+  r = await call(env, 'POST', '/api/review', { team: '606', password: 'secret6', body: { recordId: 'nope', decision: 'approve' } });
+  ok('review unknown record 404', r.status === 404 && r.data.code === 'RECORD_NOT_FOUND');
+  r = await call(env, 'POST', '/api/review', { team: '606', password: 'secret6', body: { recordId: 'rec-1', decision: 'approve' } });
+  ok('review approve ok', r.status === 200 && r.data.status === 'approved' && r.data.reviewedAt);
+  r = await call(env, 'POST', '/api/review', { team: '606', password: 'secret6', body: { recordId: 'rec-2', decision: 'reject', note: '工程量偏少，请补充' } });
+  ok('review reject with note ok', r.status === 200 && r.data.status === 'rejected' && r.data.reviewNote.includes('工程量偏少'));
+  r = await call(env, 'GET', '/api/records?status=approved', { team: '606', password: 'secret6' });
+  ok('records filter approved', r.status === 200 && r.data.count === 1 && r.data.records[0].recordId === 'rec-1' && r.data.records[0].status === 'approved');
+  r = await call(env, 'GET', '/api/records?status=pending', { team: '606', password: 'secret6' });
+  ok('records filter pending', r.status === 200 && r.data.count === 0);
+  r = await call(env, 'POST', '/api/status', { team: '606', body: { deviceId: 'devA' } });
+  ok('worker sees review result', r.status === 200 && r.data.counts.approved === 1 && r.data.counts.rejected === 1);
+  const rejected = r.data.items.find(x => x.recordId === 'rec-2');
+  ok('worker sees reject note', rejected && rejected.status === 'rejected' && rejected.reviewNote.includes('工程量偏少'));
+  // re-upload revised record resets to pending and clears old review
+  const rec4 = { id: 'rec-1', date: '2026-12-20', team: '606', labor: { people: 6 }, updatedAt: 300 };
+  r = await call(env, 'POST', '/api/submit', { team: '606', body: { deviceId: 'devA', records: [{ id: 'rec-1', date: '2026-12-20', updatedAt: 300, payload: rec4 }] } });
+  ok('resubmit newer resets to pending', r.status === 200);
+  r = await call(env, 'GET', '/api/records', { team: '606', password: 'secret6' });
+  const rr1 = r.data.records.find(x => x.recordId === 'rec-1');
+  ok('resubmit clears review state', rr1 && rr1.status === 'pending' && rr1.reviewedAt === '' && rr1.reviewNote === '' && rr1.payload.labor.people === 6);
+  // approve again for later assertions
+  r = await call(env, 'POST', '/api/review', { team: '606', password: 'secret6', body: { recordId: 'rec-1', decision: 'approve' } });
+  ok('re-approve after revision ok', r.status === 200 && r.data.status === 'approved');
 
   // config
   r = await call(env, 'GET', '/api/config', { team: '606' });

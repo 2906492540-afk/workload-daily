@@ -1,4 +1,4 @@
-const VERSION = 'v1.18.0';
+const VERSION = 'v1.19.0';
 const CACHE = 'workload-' + VERSION;
 
 const ASSETS = [
@@ -52,6 +52,8 @@ self.addEventListener('fetch', event => {
   if (url.pathname.endsWith('/version.json') || url.pathname.endsWith('/updates.json')) return;
   // 模型包（index/manifest/零件/缓存文件）不走 Service Worker 缓存，始终由页面按需网络/独立模型缓存处理
   if (url.pathname.indexOf('/models/') !== -1) return;
+  // v1.19.0: API 请求（审核状态/日报列表等）永远走网络，绝不能被 SW 缓存成旧状态
+  if (url.pathname.indexOf('/api/') !== -1) return;
 
   event.respondWith(
     caches.match(req, { ignoreSearch: true }).then(cached => {

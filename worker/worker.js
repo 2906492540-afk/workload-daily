@@ -7,7 +7,9 @@
 //   POST /api/admin/password         headers + { newPassword }
 //   POST /api/admin/team-code        headers + { newTeamCode }
 //   POST /api/submit                 header: X-Team-Code + { deviceId, records:[...] }
-//   GET  /api/records                headers: X-Team-Code, X-Admin-Password
+//   GET  /api/records?status=...      headers: X-Team-Code, X-Admin-Password（管理员查看，含审核状态）
+//   POST /api/review                 headers + { recordId, decision:'approve'|'reject', note? }
+//   POST /api/status                 header: X-Team-Code + { deviceId }（工人端查看自己的审核结果）
 //   GET  /api/config                 header: X-Team-Code
 //   PUT  /api/config                 headers + { config }
 // 说明：X-Team-Code / X-Admin-Password 的值由前端 encodeURIComponent 编码（可含中文）。
@@ -256,11 +258,16 @@ async function handle(request, env, path) {
       if (payloadJson.length > MAX_PAYLOAD) throw httpError(413, 'RECORD_TOO_LARGE', '单条日报过大');
       const updatedAt = Number((item && item.updatedAt) != null ? item.updatedAt : (rec.updatedAt || 0));
       const cu = Number.isFinite(updatedAt) ? Math.trunc(updatedAt) : 0;
+      // 审核流程：新提交=待审核；工人修改后重新上传（updatedAt 更大）=重新回到待审核；未修改重复上传不改变审核结果。
       stmts.push(env.DB.prepare(
-        'INSERT INTO submissions (team_code, record_id, date, payload_json, client_updated_at, uploaded_at, device_id) VALUES (?, ?, ?, ?, ?, ?, ?) ' +
-        'ON CONFLICT(team_code, record_id) DO UPDATE SET date = excluded.date, payload_json = excluded.payload_json, client_updated_at = excluded.client_updated_at, uploaded_at = excluded.uploaded_at, device_id = excluded.device_id ' +
+        'INSERT INTO submissions (team_code, record_id, date, payload_json, client_updated_at, uploaded_at, device_id, status, reviewed_at, review_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+        'ON CONFLICT(team_code, record_id) DO UPDATE SET date = excluded.date, payload_json = excluded.payload_json, uploaded_at = excluded.uploaded_at, device_id = excluded.device_id, ' +
+        'status = CASE WHEN excluded.client_updated_at > submissions.client_updated_at THEN excluded.status ELSE submissions.status END, ' +
+        'reviewed_at = CASE WHEN excluded.client_updated_at > submissions.client_updated_at THEN excluded.reviewed_at ELSE submissions.reviewed_at END, ' +
+        'review_note = CASE WHEN excluded.client_updated_at > submissions.client_updated_at THEN excluded.review_note ELSE submissions.review_note END, ' +
+        'client_updated_at = excluded.client_updated_at ' +
         'WHERE excluded.client_updated_at >= submissions.client_updated_at'
-      ).bind(team.team_code, id, date, payloadJson, cu, now, deviceId));
+      ).bind(team.team_code, id, date, payloadJson, cu, now, deviceId, 'pending', '', ''));
     }
     try {
       await env.DB.batch(stmts);
@@ -274,31 +281,94 @@ async function handle(request, env, path) {
     const team = await requireAdmin(request, env);
     const url = new URL(request.url);
     const since = String(url.searchParams.get('since') || '').trim();
+    const wantStatus = String(url.searchParams.get('status') || '').trim().toLowerCase();
     let rows;
     try {
-      if (since) {
-        rows = await env.DB.prepare('SELECT record_id, date, payload_json, client_updated_at, uploaded_at FROM submissions WHERE team_code = ? AND uploaded_at > ? ORDER BY uploaded_at ASC, record_id ASC LIMIT 2000').bind(team.team_code, since).all();
-      } else {
-        rows = await env.DB.prepare('SELECT record_id, date, payload_json, client_updated_at, uploaded_at FROM submissions WHERE team_code = ? ORDER BY uploaded_at ASC, record_id ASC LIMIT 2000').bind(team.team_code).all();
-      }
+      rows = await env.DB.prepare('SELECT record_id, date, payload_json, client_updated_at, uploaded_at, device_id, status, reviewed_at, review_note FROM submissions WHERE team_code = ? ORDER BY uploaded_at ASC, record_id ASC LIMIT 2000').bind(team.team_code).all();
     } catch (e) {
       throw httpError(500, 'DB_ERROR', '读取云端日报失败，请稍后再试');
     }
     const list = (rows && Array.isArray(rows.results)) ? rows.results : [];
-    const records = [];
+    const counts = { pending: 0, approved: 0, rejected: 0 };
+    const all = [];
     for (const row of list) {
+      if (since && !(String(row.uploaded_at || '') > since)) continue;
       let payload = null;
       try { payload = JSON.parse(row.payload_json); } catch (e) { payload = null; }
       if (!payload) continue;
-      records.push({
+      const st = (row.status === 'approved' || row.status === 'rejected') ? row.status : 'pending';
+      if (st === 'pending') counts.pending++; else if (st === 'approved') counts.approved++; else counts.rejected++;
+      all.push({
         recordId: row.record_id,
         date: row.date,
         payload,
         updatedAt: Number(row.client_updated_at) || 0,
+        uploadedAt: row.uploaded_at || '',
+        deviceId: row.device_id || '',
+        status: st,
+        reviewedAt: row.reviewed_at || '',
+        reviewNote: row.review_note || ''
+      });
+    }
+    const records = (wantStatus && wantStatus !== 'all' && ['pending', 'approved', 'rejected'].includes(wantStatus))
+      ? all.filter(r => r.status === wantStatus) : all;
+    return respond(env, request, 200, { ok: true, teamName: team.team_name || '', records, count: records.length, counts });
+  }
+
+  if (path === '/api/review' && method === 'POST') {
+    const team = await requireAdmin(request, env);
+    const body = await readJson(request);
+    const rid = validRecordId(body.recordId);
+    const decision = String(body.decision || '').trim().toLowerCase();
+    if (!rid) throw httpError(400, 'BAD_RECORD_ID', '缺少要审核的日报编号');
+    if (decision !== 'approve' && decision !== 'reject') throw httpError(400, 'BAD_DECISION', '审核操作只能是 approve 或 reject');
+    const status = decision === 'approve' ? 'approved' : 'rejected';
+    const note = String(body.note || '').trim().slice(0, 300);
+    const now = new Date().toISOString();
+    let existing = null;
+    try {
+      existing = await env.DB.prepare('SELECT record_id, status FROM submissions WHERE team_code = ? AND record_id = ?').bind(team.team_code, rid).first();
+    } catch (e) {
+      throw httpError(500, 'DB_ERROR', '审核失败，请稍后再试');
+    }
+    if (!existing) throw httpError(404, 'RECORD_NOT_FOUND', '该日报不在云端，可能尚未上传');
+    try {
+      await env.DB.prepare('UPDATE submissions SET status = ?, reviewed_at = ?, review_note = ? WHERE team_code = ? AND record_id = ?').bind(status, now, note, team.team_code, rid).run();
+    } catch (e) {
+      throw httpError(500, 'DB_ERROR', '保存审核结果失败，请稍后再试');
+    }
+    return respond(env, request, 200, { ok: true, recordId: rid, status, reviewedAt: now, reviewNote: note });
+  }
+
+  if (path === '/api/status' && method === 'POST') {
+    const team = await requireTeam(request, env);
+    const body = await readJson(request);
+    const deviceId = String(body.deviceId || '').trim().slice(0, 80);
+    if (!deviceId) throw httpError(400, 'DEVICE_REQUIRED', '缺少设备编号');
+    let rows;
+    try {
+      rows = await env.DB.prepare('SELECT record_id, date, payload_json, client_updated_at, uploaded_at, device_id, status, reviewed_at, review_note FROM submissions WHERE team_code = ? ORDER BY uploaded_at ASC, record_id ASC LIMIT 2000').bind(team.team_code).all();
+    } catch (e) {
+      throw httpError(500, 'DB_ERROR', '读取审核状态失败，请稍后再试');
+    }
+    const list = (rows && Array.isArray(rows.results)) ? rows.results : [];
+    const items = [];
+    for (const row of list) {
+      if (String(row.device_id || '') !== deviceId) continue;
+      const st = (row.status === 'approved' || row.status === 'rejected') ? row.status : 'pending';
+      items.push({
+        recordId: row.record_id,
+        date: row.date,
+        status: st,
+        reviewedAt: row.reviewed_at || '',
+        reviewNote: row.review_note || '',
+        updatedAt: Number(row.client_updated_at) || 0,
         uploadedAt: row.uploaded_at || ''
       });
     }
-    return respond(env, request, 200, { ok: true, teamName: team.team_name || '', records, count: records.length });
+    const counts = { pending: 0, approved: 0, rejected: 0 };
+    for (const it of items) counts[it.status]++;
+    return respond(env, request, 200, { ok: true, teamName: team.team_name || '', items, count: items.length, counts });
   }
 
   if (path === '/api/config' && method === 'GET') {

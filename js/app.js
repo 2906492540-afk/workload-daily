@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.18.0';
+const APP_VERSION = 'v1.19.0';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
@@ -8248,6 +8248,7 @@ function showMoreTabIfNeededForToday() {
 const CLOUD_CFG_KEY = 'workload-cloud-v1';
 const CLOUD_UPLOADED_KEY = 'workload-cloud-uploaded-v1';
 const CLOUD_DEVICE_KEY = 'workload-cloud-device-v1';
+const CLOUD_REVIEW_KEY = 'workload-cloud-review-v1';
 let cloudSyncing = false;
 let cloudResyncQueued = false;
 let cloudLastError = '';
@@ -8318,6 +8319,83 @@ function saveCloudUploadedMap(map) {
   const all = cloudUploadedAll();
   all[cloudTeamKey()] = map;
   try { localStorage.setItem(CLOUD_UPLOADED_KEY, JSON.stringify(all)); } catch (e) {}
+}
+
+function cloudReviewAll() {
+  try {
+    const o = JSON.parse(localStorage.getItem(CLOUD_REVIEW_KEY) || '{}');
+    return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
+  } catch (e) { return {}; }
+}
+
+function cloudReviewMap() {
+  const all = cloudReviewAll();
+  const k = cloudTeamKey();
+  if (!all[k] || typeof all[k] !== 'object' || Array.isArray(all[k])) all[k] = {};
+  return all[k];
+}
+
+function saveCloudReviewMap(map) {
+  const all = cloudReviewAll();
+  all[cloudTeamKey()] = map;
+  try { localStorage.setItem(CLOUD_REVIEW_KEY, JSON.stringify(all)); } catch (e) {}
+}
+
+function cloudReviewStats() {
+  const map = cloudReviewMap();
+  let pending = 0, approved = 0, rejected = 0;
+  const rejectedList = [];
+  for (const rec of (db.records || [])) {
+    const st = map[rec.id];
+    if (!st || !st.status) continue;
+    if (st.status === 'pending') pending++;
+    else if (st.status === 'approved') approved++;
+    else if (st.status === 'rejected') {
+      rejected++;
+      rejectedList.push({ id: rec.id, date: rec.date, note: st.reviewNote || '' });
+    }
+  }
+  return { pending, approved, rejected, rejectedList };
+}
+
+function renderCloudReviewBox() {
+  const box = $('#cloudReviewBox');
+  if (!box) return;
+  if (!cloudConfigured()) { box.hidden = true; return; }
+  box.hidden = false;
+  if (IS_WORKER) {
+    const st = cloudReviewStats();
+    let html = '<b>云端审核</b>：待审核 ' + st.pending + ' 条 · 已通过 ' + st.approved + ' 条 · 被退回 ' + st.rejected + ' 条';
+    if (st.rejectedList.length) {
+      html += st.rejectedList.map(r => '<div class="cloud-review-reject">✗ ' + esc(fmtDateDot(r.date)) + ' 被退回' + (r.note ? '：' + esc(r.note) : '（未填原因）') + '</div>').join('');
+      html += '<div class="cloud-review-tip">修改被退回的日报内容后重新点「保存并生成日报」，会自动重新提交审核。</div>';
+    } else if (!st.pending && !st.approved) {
+      html += '<div class="cloud-review-tip">上传日报后，这里会显示管理端的审核结果；管理端审核通过前不计入正式历史。</div>';
+    } else if (st.pending > 0) {
+      html += '<div class="cloud-review-tip">已上传，等待管理端审核；审核通过后才计入正式历史台账与累计。</div>';
+    }
+    box.innerHTML = html;
+  } else {
+    box.innerHTML = '<b>审核流程</b>：工人端上传的日报先进入「待审核」，不会直接计入历史台账与累计；点下方「审核云端日报」逐条通过或驳回，通过后才合并进本机历史。';
+  }
+}
+
+async function cloudRefreshStatuses() {
+  if (!cloudConfigured()) return null;
+  const res = await cloudApi('/api/status', { method: 'POST', body: { deviceId: cloudDeviceId() } });
+  const map = {};
+  for (const it of (res.items || [])) {
+    if (!it || !it.recordId) continue;
+    map[it.recordId] = {
+      status: it.status || 'pending',
+      reviewNote: it.reviewNote || '',
+      reviewedAt: it.reviewedAt || '',
+      updatedAt: Number(it.updatedAt) || 0
+    };
+  }
+  saveCloudReviewMap(map);
+  renderCloudReviewBox();
+  return res;
 }
 
 function cloudRecordStamp(rec) {
@@ -8393,12 +8471,30 @@ function updateCloudPill() {
   if (!cloudConfigured(c)) { el.textContent = '云同步'; el.title = '云端同步未设置，点这里设置'; return; }
   if (cloudSyncing) { el.textContent = '云·同步中'; el.classList.add('busy'); el.title = '正在同步'; return; }
   if (cloudLastError) { el.textContent = '云·失败'; el.title = cloudLastError; return; }
-  const pending = cloudPendingRecords().length;
+  if (IS_WORKER) {
+    const pending = cloudPendingRecords().length;
+    if (pending > 0) {
+      el.textContent = '云·待传' + pending;
+      el.classList.add('pending');
+      el.title = '点击打开云端同步';
+      return;
+    }
+    const rs = cloudReviewStats();
+    if (rs.rejected > 0) {
+      el.textContent = '云·退回' + rs.rejected;
+      el.classList.add('pending');
+      el.title = '有日报被管理端退回，点开查看原因';
+      return;
+    }
+    if (rs.pending > 0) {
+      el.textContent = '云·待审' + rs.pending;
+      el.classList.add('busy');
+      el.title = '已上传，等待管理端审核';
+      return;
+    }
+  }
   if (!navigator.onLine) {
-    el.textContent = pending ? ('云·待传' + pending) : '云·离线';
-    el.classList.add('pending');
-  } else if (pending > 0) {
-    el.textContent = '云·待传' + pending;
+    el.textContent = '云·离线';
     el.classList.add('pending');
   } else {
     el.textContent = '云·已同步';
@@ -8481,6 +8577,8 @@ async function cloudUploadPending(manual) {
 async function cloudAutoSync(opts) {
   opts = opts || {};
   if (!cloudConfigured()) { updateCloudPill(); return { ok: false, error: '未配置云端同步' }; }
+  // v1.19.0: admin端只做显式「上传本机日报」；自动同步不把已审核/已拉取的记录再传回云端
+  if (!IS_WORKER && !opts.manual) { updateCloudPill(); return { ok: true, uploaded: 0, total: 0, manualSkipped: true }; }
   if (cloudSyncing) { cloudResyncQueued = true; return { ok: false, queued: true }; }
   if (!navigator.onLine) { updateCloudPill(); return { ok: false, error: '当前离线，日报已存本机，联网后会自动上传' }; }
   cloudSyncing = true;
@@ -8494,6 +8592,9 @@ async function cloudAutoSync(opts) {
     }
     const r = await cloudUploadPending(false);
     uploaded = r.uploaded; total = r.total;
+    if (IS_WORKER) {
+      try { await cloudRefreshStatuses(); } catch (e) {}
+    }
     const c = cloudCfg();
     c.lastSyncAt = new Date().toISOString();
     saveCloudCfg(c);
@@ -8514,7 +8615,7 @@ async function cloudAutoSync(opts) {
 function cloudAfterLocalSave() {
   try {
     updateCloudPill();
-    if (cloudConfigured() && navigator.onLine) cloudAutoSync({ silent: true });
+    if (IS_WORKER && cloudConfigured() && navigator.onLine) cloudAutoSync({ silent: true });
   } catch (e) {}
 }
 
@@ -8561,17 +8662,30 @@ async function cloudPullConfigNow(useAdmin) {
 
 function cloudMergeRecords(records) {
   let added = 0, updated = 0, skipped = 0;
+  const merged = [];
   const list = Array.isArray(records) ? records : [];
   for (const item of list) {
-    const remote = item && item.payload;
-    if (!remote || typeof remote !== 'object' || !remote.id || !/^\d{4}-\d{2}-\d{2}$/.test(String(remote.date || ''))) { skipped++; continue; }
+    const payload = item && item.payload;
+    if (!payload || typeof payload !== 'object') { skipped++; continue; }
+    // v1.19.0: tolerate payloads whose id/date live on the envelope (recordId/date)
+    const rid = String(payload.id || (item && item.recordId) || '');
+    const rdate = String(payload.date || (item && item.date) || '');
+    if (!rid || !/^\d{4}-\d{2}-\d{2}$/.test(rdate)) { skipped++; continue; }
+    const remote = (payload.id === rid && payload.date === rdate) ? payload : Object.assign({}, payload, { id: rid, date: rdate });
     const idx = db.records.findIndex(r => r.id === remote.id);
-    if (idx < 0) { db.records.push(remote); added++; continue; }
+    if (idx < 0) { db.records.push(remote); added++; merged.push(remote); continue; }
     const lu = cloudRecordStamp(db.records[idx]);
     const ru = cloudRecordStamp(remote);
-    if (ru > lu) { db.records[idx] = remote; updated++; } else skipped++;
+    if (ru > lu) { db.records[idx] = remote; updated++; merged.push(remote); } else skipped++;
   }
   if (added || updated) {
+    // v1.19.0: records merged from cloud are already in cloud; never re-upload them as pending
+    try {
+      const up = cloudUploadedMap();
+      let dirty = false;
+      for (const r of merged) { if (r && r.id) { up[r.id] = cloudRecordStamp(r); dirty = true; } }
+      if (dirty) saveCloudUploadedMap(up);
+    } catch (e) {}
     saveDb();
     try {
       if (state.view === 'more' && state.moreTab === 'progress' && typeof renderProgress === 'function') renderProgress();
@@ -8599,15 +8713,19 @@ function openCloudSheet() {
   const title = $('#cloudSheetTitle'); if (title) title.textContent = IS_WORKER ? '云端同步（工人端）' : '云端同步（管理端）';
   const hint = $('#cloudSheetHint');
   if (hint) hint.textContent = IS_WORKER
-    ? '向管理员要「云端地址」和「团队码」，点保存并加入。以后每天保存日报会自动上传；离线时先存本机，联网后自动补传。'
-    : '首次使用先「创建云端队伍」；之后可下发当前配置到云端（工人手机联网后自动更新），或拉取云端日报并合并到本机；云端只存日报和配置，不存 3D 模型。';
+    ? '向管理员要「云端地址」和「团队码」，点保存并加入。每天保存日报会自动上传；上传后需管理端审核通过才计入正式历史，离线时先存本机，联网后自动补传。'
+    : '首次使用先「创建云端队伍」；之后可下发当前配置到云端（工人手机联网后自动更新）；工人上传的日报需先点「审核云端日报」通过或驳回，通过后才合并进本机历史（也可拉取已审核日报）。云端只存日报和配置，不存 3D 模型。';
   const saveBtn = $('#cloudSaveBtn'); if (saveBtn) saveBtn.textContent = IS_WORKER ? '保存并加入' : '保存并连接';
   const syncBtn = $('#cloudSyncBtn'); if (syncBtn) syncBtn.textContent = IS_WORKER ? '立即同步' : '上传本机日报';
   if (!cloudConfigured(c)) cloudSetStatus('尚未配置云端同步', '');
   else if (c.lastSyncAt) cloudSetStatus('上次同步：' + fmtCloudTime(c.lastSyncAt), '');
   else cloudSetStatus('已填写，尚未同步', '');
+  renderCloudReviewBox();
   updateCloudPill();
   openSheet('cloudSheet');
+  if (IS_WORKER && cloudConfigured(c) && navigator.onLine) {
+    cloudRefreshStatuses().then(() => { renderCloudReviewBox(); updateCloudPill(); }).catch(() => {});
+  }
 }
 
 function cloudInitFromUrl() {
@@ -8648,6 +8766,76 @@ async function cloudRunButton(btn, fn) {
     toast(msg);
   }
   finally { if (btn) btn.disabled = false; updateCloudPill(); }
+}
+
+let pendingReviewItems = [];
+let reviewCounts = { pending: 0, approved: 0, rejected: 0 };
+
+async function cloudFetchPendingReviews() {
+  const res = await cloudApi('/api/records?status=pending', { withAdmin: true });
+  pendingReviewItems = Array.isArray(res.records) ? res.records : [];
+  reviewCounts = res.counts || { pending: pendingReviewItems.length, approved: 0, rejected: 0 };
+  return res;
+}
+
+function renderReviewSheet() {
+  const list = $('#reviewList');
+  if (!list) return;
+  const stEl = $('#reviewStatus');
+  if (stEl) stEl.textContent = '待审核 ' + (reviewCounts.pending || 0) + ' 条 · 已通过 ' + (reviewCounts.approved || 0) + ' 条 · 已驳回 ' + (reviewCounts.rejected || 0) + ' 条';
+  if (!pendingReviewItems.length) {
+    list.innerHTML = '<div class="review-empty">没有待审核的日报。<br>工人端上传后会出现在这里。</div>';
+    return;
+  }
+  list.innerHTML = pendingReviewItems.map(item => {
+    const rec = item.payload || {};
+    let brief = '';
+    try { brief = recordBrief(rec); } catch (e) { brief = ''; }
+    let full = '';
+    try { full = buildReportText(rec); } catch (e) { full = ''; }
+    const date = fmtDateDot(rec.date || item.date || '');
+    const up = item.uploadedAt ? fmtCloudTime(item.uploadedAt) : '';
+    return '<div class="review-card" data-record-id="' + esc(item.recordId) + '">' +
+      '<div class="review-card-head"><span class="review-card-title">' + esc(date) + ' · ' + esc(rec.team || '') + '</span><span class="hint">' + (up ? '上传 ' + esc(up) : '') + '</span></div>' +
+      '<div class="review-card-brief">' + esc(brief || '（无摘要）') + '</div>' +
+      '<details class="simple-more"><summary>查看日报全文</summary><pre>' + esc(full || brief || '（无内容）') + '</pre></details>' +
+      '<div class="review-actions">' +
+        '<button type="button" class="btn primary" data-review-action="approve" data-record-id="' + esc(item.recordId) + '">通过</button>' +
+        '<button type="button" class="btn danger ghost" data-review-action="reject" data-record-id="' + esc(item.recordId) + '">驳回</button>' +
+      '</div></div>';
+  }).join('');
+}
+
+async function cloudOpenReviewSheet() {
+  if (!cloudConfigured()) throw new Error('请先填写云端地址和团队码');
+  if (!cloudCfg().adminPassword) throw new Error('请先填写云端管理口令');
+  await cloudFetchPendingReviews();
+  renderReviewSheet();
+  openSheet('reviewSheet');
+}
+
+async function cloudReviewAction(recordId, decision) {
+  const item = pendingReviewItems.find(x => x.recordId === recordId);
+  let note = '';
+  if (decision === 'reject') {
+    const v = (typeof window.prompt === 'function') ? window.prompt('驳回原因（工人端会看到，可留空）', '') : '';
+    if (v === null) return;
+    note = String(v);
+  }
+  const res = await cloudApi('/api/review', { method: 'POST', withAdmin: true, body: { recordId, decision, note } });
+  if (decision === 'approve' && item && item.payload) {
+    const m = cloudMergeRecords([{ payload: item.payload, recordId: item.recordId, date: item.date, updatedAt: item.updatedAt }]);
+    const msg = '已通过 ' + fmtDateDot(item.date || '') + ' 并合并到本机历史（新增 ' + m.added + '、更新 ' + m.updated + '）';
+    cloudSetStatus(msg, 'ok');
+    toast('已通过：' + fmtDateDot(item.date || ''));
+  } else {
+    const msg = '已驳回 ' + fmtDateDot((item && item.date) || '') + (note ? '：' + note : '');
+    cloudSetStatus(msg, 'ok');
+    toast('已驳回：' + fmtDateDot((item && item.date) || ''));
+  }
+  await cloudFetchPendingReviews();
+  renderReviewSheet();
+  return res;
 }
 
 function bindCloudEvents() {
@@ -8695,6 +8883,20 @@ function bindCloudEvents() {
     updateCloudPill();
   }));
 
+  const reviewBtn = $('#cloudReviewBtn');
+  if (reviewBtn) reviewBtn.addEventListener('click', () => cloudRunButton(reviewBtn, async () => {
+    await cloudOpenReviewSheet();
+  }));
+
+  const reviewList = $('#reviewList');
+  if (reviewList) reviewList.addEventListener('click', async (e) => {
+    const btn = (e.target && typeof e.target.closest === 'function') ? e.target.closest('button[data-review-action]') : null;
+    if (!btn) return;
+    await cloudRunButton(btn, async () => {
+      await cloudReviewAction(btn.getAttribute('data-record-id'), btn.getAttribute('data-review-action'));
+    });
+  });
+
   const initBtn = $('#cloudInitBtn');
   if (initBtn) initBtn.addEventListener('click', () => cloudRunButton(initBtn, async () => {
     const url = cloudNormalizeUrl((($('#cloudUrl') || {}).value) || '');
@@ -8737,10 +8939,10 @@ function bindCloudEvents() {
   if (pullRecBtn) pullRecBtn.addEventListener('click', () => cloudRunButton(pullRecBtn, async () => {
     if (!cloudConfigured()) throw new Error('请先填写云端地址和团队码，并保存连接');
     if (!cloudCfg().adminPassword) throw new Error('请先填写云端管理口令，并保存连接');
-    const res = await cloudApi('/api/records', { method: 'GET', withAdmin: true });
+    const res = await cloudApi('/api/records?status=approved', { method: 'GET', withAdmin: true });
     const m = cloudMergeRecords(res.records || []);
-    cloudSetStatus('云端日报 ' + (res.count || 0) + ' 条：新增 ' + m.added + '、更新 ' + m.updated + '、跳过 ' + m.skipped + '（本地较新或重复）', 'ok');
-    toast('已拉取云端日报：新增 ' + m.added + '，更新 ' + m.updated);
+    cloudSetStatus('云端已审核日报 ' + (res.count || 0) + ' 条：新增 ' + m.added + '、更新 ' + m.updated + '、跳过 ' + m.skipped + '（本地较新或重复）', 'ok');
+    toast('已拉取已审核日报：新增 ' + m.added + '，更新 ' + m.updated);
   }));
 
   const linkBtn = $('#cloudCopyLinkBtn');

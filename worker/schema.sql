@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS submissions (
   client_updated_at INTEGER NOT NULL DEFAULT 0,
   uploaded_at TEXT NOT NULL,
   device_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  reviewed_at TEXT NOT NULL DEFAULT '',
+  review_note TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (team_code, record_id)
 );
 
