@@ -1260,11 +1260,10 @@ body[data-role="worker"] .tabbar,
 body[data-role="worker"] #moreBtn,
 body[data-role="worker"] #workersManageBtn,
 body[data-role="worker"] #editMachineQuickBtn,
-body[data-role="worker"] #saveMachineQuickBtn,
-body[data-role="worker"] .mt-caret { display: none !important; }
+body[data-role="worker"] #saveMachineQuickBtn { display: none !important; }
 body[data-role="worker"] .main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
-body[data-role="worker"] .model-title,
-body[data-role="worker"] .area-badge { pointer-events: none; cursor: default; }
+/* v1.17.1: 工人端保留切换工段/模型入口 */
+body[data-role="worker"] .area-badge::after { content: " ▾"; font-size: 10px; opacity: .85; }
 body[data-role="worker"] .bar-tools .more-btn { display: none; }
 
 /* 管理端口令门 */
