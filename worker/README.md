@@ -4,6 +4,15 @@
 
 > 不部署云端也能正常使用应用：未配置云端同步时，手机端仍然纯本地离线保存，不会上传数据。
 
+## 当前已部署实例
+
+- Worker 地址：`https://workload-cloud.workload606.workers.dev`（不要带 `/api`）
+- 健康检查：`https://workload-cloud.workload606.workers.dev/api/health` → `{"ok":true,"service":"workload-cloud",...}`
+- D1 数据库：`workload-cloud`（binding 名 `DB`，表 `teams`、`submissions` 已建好）
+- 允许的网页来源：`https://2906492540-afk.github.io`
+- 团队码 `606` **尚未创建**：请管理员打开管理端 →「云同步」→ 填 Worker 地址 + 团队码 606 + 设置自己的云端管理口令 → 点「首次创建云端队伍」→「下发当前配置」。
+- 重新部署：`cd worker && npx wrangler deploy`；修改表结构：`npx wrangler d1 execute workload-cloud --remote --file=schema.sql`。
+
 ## 需要准备
 
 - 一个 Cloudflare 账号（Workers + D1 免费额度即可；2026 年额度约：Workers 10 万请求/天，D1 500 万读行/天、10 万写行/天、5 GB 存储）。

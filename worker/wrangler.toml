@@ -7,9 +7,9 @@ workers_dev = true
 [[d1_databases]]
 binding = "DB"
 database_name = "workload-cloud"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "8ea86745-4cda-4a64-853d-5e168d3413bb"
 
 [vars]
 # 留 * 表示允许任意网页跨域调用；上线后建议改成 GitHub Pages 的源：
 # ALLOWED_ORIGINS = "https://2906492540-afk.github.io"
-ALLOWED_ORIGINS = "*"
+ALLOWED_ORIGINS = "https://2906492540-afk.github.io"
