@@ -57,12 +57,160 @@
         <input type="hidden" id="teamInput">
       </div>
 
-      <div class="quick-nav-card card">
-        <button type="button" class="quick-nav" data-goto="labor">一、人工 <span>›</span></button>
-        <button type="button" class="quick-nav" data-goto="machine">二、机具 <span>›</span></button>
-        <button type="button" class="quick-nav" data-goto="works">三、工程量 <span>›</span></button>
+      <div class="card day-fold" id="foldLabor">
+        <button type="button" class="day-fold-head" data-day-fold="labor" aria-expanded="false">
+          <span class="dfh-title">一、人工</span>
+          <span class="dfh-sum" id="foldLaborSum"></span>
+          <span class="dfh-arrow">展开 ›</span>
+        </button>
+        <div class="day-fold-body" id="view-labor" hidden>
+        
+              <div class="card">
+                <div class="card-head">
+                  <h2>今天的人工</h2>
+                  <div class="card-actions">
+                    <button type="button" class="btn mini" id="clearLaborBtn">清空</button>
+                  </div>
+                </div>
+                <div class="workers-box">
+                  <div class="workers-head">
+                    <b>今日出勤人员</b>
+                    <span class="hint-inline" id="workersCount"></span>
+                    <button type="button" class="btn mini" id="workersManageBtn">管理名单</button>
+                  </div>
+                  <div class="worker-chips" id="laborWorkers"></div>
+                </div>
+                <div class="labor-grid">
+                  <div class="labor-block">
+                    <div class="labor-title"><span>主体</span><button type="button" class="ot-all" data-ot-all="main">全员加班</button></div>
+                    <div class="labor-people">
+                      <label class="num-field"><span class="num-label">中方</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="main.cn" placeholder="0"><em>人</em></span></label>
+                      <label class="num-field"><span class="num-label">巴工</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="main.pk" placeholder="0"><em>人</em></span></label>
+                      <label class="num-field"><span class="num-label">阿工</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="main.ag" placeholder="0"><em>人</em></span></label>
+                    </div>
+                    <div class="labor-ot">
+                      <label class="num-field"><span class="num-label">加班人数</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="main.otPeople" placeholder="0"><em>人</em></span></label>
+                      <label class="num-field"><span class="num-label">加班时长</span><span class="num-box"><input type="number" inputmode="decimal" min="0" step="0.5" data-labor="main.otHours" placeholder="0"><em>小时</em></span></label>
+                    </div>
+                  </div>
+                  <div class="labor-block">
+                    <div class="labor-title"><span>起重</span><button type="button" class="ot-all" data-ot-all="rig">全员加班</button></div>
+                    <div class="labor-people">
+                      <label class="num-field"><span class="num-label">中方</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.cn" placeholder="0"><em>人</em></span></label>
+                      <label class="num-field"><span class="num-label">巴工</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.pk" placeholder="0"><em>人</em></span></label>
+                      <label class="num-field"><span class="num-label">阿工</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.ag" placeholder="0"><em>人</em></span></label>
+                    </div>
+                    <div class="labor-ot">
+                      <label class="num-field"><span class="num-label">加班人数</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.otPeople" placeholder="0"><em>人</em></span></label>
+                      <label class="num-field"><span class="num-label">加班时长</span><span class="num-box"><input type="number" inputmode="decimal" min="0" step="0.5" data-labor="rig.otHours" placeholder="0"><em>小时</em></span></label>
+                    </div>
+                  </div>
+                </div>
+                <div class="labor-summary" id="laborSummary">合计 0 人 · 加班 0 人·时</div>
+                <p class="hint">上下滑动滚轮或点数字直接输入；点「全员加班」会把该组全部人员填为加班并默认 1 小时。新的一天会自动复制上一天的人工和机具。</p>
+              </div>
+        </div>
       </div>
 
+      <div class="card day-fold" id="foldMachine">
+        <button type="button" class="day-fold-head" data-day-fold="machine" aria-expanded="false">
+          <span class="dfh-title">二、机具</span>
+          <span class="dfh-sum" id="foldMachineSum"></span>
+          <span class="dfh-arrow">展开 ›</span>
+        </button>
+        <div class="day-fold-body" id="view-machine" hidden>
+        
+              <div class="card">
+                <div class="card-head">
+                  <h2>今天的机具</h2>
+                  <div class="card-actions">
+                    <button type="button" class="btn mini" id="clearMachineBtn">清空</button>
+                    <button type="button" class="btn small" id="addMachineBtn">＋ 添加</button>
+                  </div>
+                </div>
+                <div id="machineList"></div>
+                <div class="quick-head">
+                  <b class="quick-label">快捷添加</b>
+                  <button type="button" class="btn mini" id="editMachineQuickBtn">编辑快捷项</button>
+                </div>
+                <div class="quick-chips" id="machineQuick"></div>
+                <datalist id="machineOptions"></datalist>
+                <div class="btn-row"><button type="button" class="btn small" id="saveMachineQuickBtn">把当前机具存为快捷项</button></div>
+                <p class="hint">数量、小时用滚轮选择或点数字输入；点下方快捷名称可直接添加。点「编辑快捷项」可修改名称、单位、默认小时、排序或删除；手工填写的机具可点上面按钮存为快捷项。只改快捷项，不改已保存的日报。</p>
+              </div>
+        </div>
+      </div>
+
+      <div class="card day-fold" id="foldWorks">
+        <button type="button" class="day-fold-head" data-day-fold="works" aria-expanded="false">
+          <span class="dfh-title">三、工程量</span>
+          <span class="dfh-sum" id="foldWorksSum"></span>
+          <span class="dfh-arrow">展开 ›</span>
+        </button>
+        <div class="day-fold-body" id="view-works" hidden>
+        
+        
+              <div class="card model-box" id="todayModelBox">
+                <div class="model-box-head">
+                  <b>3D 模型选件</b>
+                  <button type="button" class="btn primary small" id="openModelBtn">打开 3D 模型选件</button>
+                </div>
+                <div class="hint" id="modelTodaySummary">今日还没有模型选件</div>
+                <button type="button" class="model-update-notice" id="modelUpdateNotice" hidden></button>
+                <div class="model-box-actions">
+                  <button type="button" class="btn mini" id="copyTodayPartsBtn">复制今日清单</button>
+                  <button type="button" class="btn mini" id="exportWeekBtn">导出本周汇总</button>
+                </div>
+                <details class="today-parts-fold" id="todayPartsFold">
+                  <summary class="tpf-head"><span>今日已选构件 <span class="selected-badge" id="todayPartsCount">0 件</span></span><span class="hint-inline">点构件看详情</span></summary>
+                  <div id="todayModelList" class="today-model-list"></div>
+                  <div class="btn-row">
+                    <button type="button" class="btn small" id="todayPartsDetailBtn">查看详情</button>
+                    <button type="button" class="btn small danger ghost" id="clearTodayPartsBtn">清空今日选件</button>
+                  </div>
+                </details>
+              </div>
+        
+              <details class="card fold-card" id="taskFold" open>
+                <summary class="card-head summary-line"><h2>工序任务</h2><span class="hint-inline" id="taskFoldCount">组对 / 安装 / 螺栓 / 倒运…</span></summary>
+                <div class="type-chips" id="taskTypeQuick"></div>
+                <div id="taskList"></div>
+              </details>
+        
+              <details class="card code-picker bom-fold" id="bomFold">
+                <summary>
+                  <span>从图纸编号选件（安装件，计吨位） <span class="selected-badge" id="bomBadge">0 件</span></span>
+                </summary>
+                <div class="bom-tools">
+                  <button type="button" class="btn mini" id="clearWorksBtn">清空已选</button>
+                  <button type="button" class="btn small" id="addWorkBtn">＋ 区域</button>
+                </div>
+                <div id="workList"></div>
+                <p class="hint">点编号加 1 件，连点同一编号可累计多件，点「−」减少。吨位只统计这里选中的安装件；组对、螺栓紧固、倒运等任务只记工作量。</p>
+              </details>
+        
+              <details class="card fold-card" id="tonnageFold">
+                <summary class="card-head summary-line"><h2>区域进度与吨位</h2><span class="hint-inline">自动计算</span></summary>
+                <div id="tonnageList"></div>
+                <p class="hint">今日吨位 = 今天选中的安装件；累计 = 历天安装完成件；计划 = 图纸清单总重（可手动修改）。组对等工序任务不计入吨位；统计结果会输出在日报工程量末尾。</p>
+              </details>
+        
+              <button type="button" class="card strip-card" id="issueStrip">
+                <span class="strip-main"><b>四、问题与报验</b><span class="strip-count" id="issueStripCount">0 条</span></span>
+                <span class="strip-arrow">›</span>
+              </button>
+              <button type="button" class="card strip-card" id="planStrip">
+                <span class="strip-main"><b>五、明日工作安排</b><span class="strip-count" id="planStripCount">0 条</span></span>
+                <span class="strip-arrow">›</span>
+              </button>
+        
+              <details class="card fold-card" id="yesterdayCard" hidden>
+                <summary class="card-head summary-line"><h2>今日待办（昨天计划）</h2><span class="hint-inline" id="yesterdayFrom"></span></summary>
+                <ul class="yesterday-list" id="yesterdayList"></ul>
+                <p class="hint">来自上一天的「明日工作安排」，完成后直接在今天录入工程量。</p>
+              </details>
+        </div>
+      </div>
       <div class="card output-card" id="reportOutputWrap" hidden>
         <div class="card-head">
           <h2>日报文本</h2>
@@ -77,7 +225,7 @@
 
       <div class="card empty-report" id="emptyReport">
         <p>还没有生成日报。</p>
-        <p class="hint">先到「人工」「机具」「工程量」填写今天的内容，再点下方「保存并生成日报」。</p>
+        <p class="hint">展开上面「人工 / 机具 / 工程量」填写今天的内容，再点下方「保存并生成日报」。</p>
       </div>
 
       <div class="bottom-action">
@@ -85,151 +233,8 @@
       </div>
     </section>
 
-    <!-- ============ 一、人工 ============ -->
-    <section class="view" id="view-labor" hidden>
-      <div class="page-head">
-        <h1>一、人工</h1>
-        <span class="hint-inline" id="laborDateLabel"></span>
-      </div>
-      <div class="card">
-        <div class="card-head">
-          <h2>今天的人工</h2>
-          <div class="card-actions">
-            <button type="button" class="btn mini" id="clearLaborBtn">清空</button>
-          </div>
-        </div>
-        <div class="workers-box">
-          <div class="workers-head">
-            <b>今日出勤人员</b>
-            <span class="hint-inline" id="workersCount"></span>
-            <button type="button" class="btn mini" id="workersManageBtn">管理名单</button>
-          </div>
-          <div class="worker-chips" id="laborWorkers"></div>
-        </div>
-        <div class="labor-grid">
-          <div class="labor-block">
-            <div class="labor-title"><span>主体</span><button type="button" class="ot-all" data-ot-all="main">全员加班</button></div>
-            <div class="labor-people">
-              <label class="num-field"><span class="num-label">中方</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="main.cn" placeholder="0"><em>人</em></span></label>
-              <label class="num-field"><span class="num-label">巴工</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="main.pk" placeholder="0"><em>人</em></span></label>
-              <label class="num-field"><span class="num-label">阿工</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="main.ag" placeholder="0"><em>人</em></span></label>
-            </div>
-            <div class="labor-ot">
-              <label class="num-field"><span class="num-label">加班人数</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="main.otPeople" placeholder="0"><em>人</em></span></label>
-              <label class="num-field"><span class="num-label">加班时长</span><span class="num-box"><input type="number" inputmode="decimal" min="0" step="0.5" data-labor="main.otHours" placeholder="0"><em>小时</em></span></label>
-            </div>
-          </div>
-          <div class="labor-block">
-            <div class="labor-title"><span>起重</span><button type="button" class="ot-all" data-ot-all="rig">全员加班</button></div>
-            <div class="labor-people">
-              <label class="num-field"><span class="num-label">中方</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.cn" placeholder="0"><em>人</em></span></label>
-              <label class="num-field"><span class="num-label">巴工</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.pk" placeholder="0"><em>人</em></span></label>
-              <label class="num-field"><span class="num-label">阿工</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.ag" placeholder="0"><em>人</em></span></label>
-            </div>
-            <div class="labor-ot">
-              <label class="num-field"><span class="num-label">加班人数</span><span class="num-box"><input type="number" inputmode="numeric" min="0" step="1" data-labor="rig.otPeople" placeholder="0"><em>人</em></span></label>
-              <label class="num-field"><span class="num-label">加班时长</span><span class="num-box"><input type="number" inputmode="decimal" min="0" step="0.5" data-labor="rig.otHours" placeholder="0"><em>小时</em></span></label>
-            </div>
-          </div>
-        </div>
-        <div class="labor-summary" id="laborSummary">合计 0 人 · 加班 0 人·时</div>
-        <p class="hint">上下滑动滚轮或点数字直接输入；点「全员加班」会把该组全部人员填为加班并默认 1 小时。新的一天会自动复制上一天的人工和机具。</p>
-      </div>
-    </section>
 
-    <!-- ============ 二、机具 ============ -->
-    <section class="view" id="view-machine" hidden>
-      <div class="page-head">
-        <h1>二、机具</h1>
-        <span class="hint-inline" id="machineDateLabel"></span>
-      </div>
-      <div class="card">
-        <div class="card-head">
-          <h2>今天的机具</h2>
-          <div class="card-actions">
-            <button type="button" class="btn mini" id="clearMachineBtn">清空</button>
-            <button type="button" class="btn small" id="addMachineBtn">＋ 添加</button>
-          </div>
-        </div>
-        <div id="machineList"></div>
-        <div class="quick-head">
-          <b class="quick-label">快捷添加</b>
-          <button type="button" class="btn mini" id="editMachineQuickBtn">编辑快捷项</button>
-        </div>
-        <div class="quick-chips" id="machineQuick"></div>
-        <datalist id="machineOptions"></datalist>
-        <div class="btn-row"><button type="button" class="btn small" id="saveMachineQuickBtn">把当前机具存为快捷项</button></div>
-        <p class="hint">数量、小时用滚轮选择或点数字输入；点下方快捷名称可直接添加。点「编辑快捷项」可修改名称、单位、默认小时、排序或删除；手工填写的机具可点上面按钮存为快捷项。只改快捷项，不改已保存的日报。</p>
-      </div>
-    </section>
 
-    <!-- ============ 三、工程量 ============ -->
-    <section class="view" id="view-works" hidden>
-      <div class="page-head">
-        <h1>三、工程量</h1>
-        <span class="hint-inline" id="worksDateLabel"></span>
-      </div>
-
-      <div class="card model-box" id="todayModelBox">
-        <div class="model-box-head">
-          <b>3D 模型选件</b>
-          <button type="button" class="btn primary small" id="openModelBtn">打开 3D 模型选件</button>
-        </div>
-        <div class="hint" id="modelTodaySummary">今日还没有模型选件</div>
-        <button type="button" class="model-update-notice" id="modelUpdateNotice" hidden></button>
-        <div class="model-box-actions">
-          <button type="button" class="btn mini" id="copyTodayPartsBtn">复制今日清单</button>
-          <button type="button" class="btn mini" id="exportWeekBtn">导出本周汇总</button>
-        </div>
-        <details class="today-parts-fold" id="todayPartsFold">
-          <summary class="tpf-head"><span>今日已选构件 <span class="selected-badge" id="todayPartsCount">0 件</span></span><span class="hint-inline">点构件看详情</span></summary>
-          <div id="todayModelList" class="today-model-list"></div>
-          <div class="btn-row">
-            <button type="button" class="btn small" id="todayPartsDetailBtn">查看详情</button>
-            <button type="button" class="btn small danger ghost" id="clearTodayPartsBtn">清空今日选件</button>
-          </div>
-        </details>
-      </div>
-
-      <details class="card fold-card" id="taskFold" open>
-        <summary class="card-head summary-line"><h2>工序任务</h2><span class="hint-inline" id="taskFoldCount">组对 / 安装 / 螺栓 / 倒运…</span></summary>
-        <div class="type-chips" id="taskTypeQuick"></div>
-        <div id="taskList"></div>
-      </details>
-
-      <details class="card code-picker bom-fold" id="bomFold">
-        <summary>
-          <span>从图纸编号选件（安装件，计吨位） <span class="selected-badge" id="bomBadge">0 件</span></span>
-        </summary>
-        <div class="bom-tools">
-          <button type="button" class="btn mini" id="clearWorksBtn">清空已选</button>
-          <button type="button" class="btn small" id="addWorkBtn">＋ 区域</button>
-        </div>
-        <div id="workList"></div>
-        <p class="hint">点编号加 1 件，连点同一编号可累计多件，点「−」减少。吨位只统计这里选中的安装件；组对、螺栓紧固、倒运等任务只记工作量。</p>
-      </details>
-
-      <details class="card fold-card" id="tonnageFold">
-        <summary class="card-head summary-line"><h2>区域进度与吨位</h2><span class="hint-inline">自动计算</span></summary>
-        <div id="tonnageList"></div>
-        <p class="hint">今日吨位 = 今天选中的安装件；累计 = 历天安装完成件；计划 = 图纸清单总重（可手动修改）。组对等工序任务不计入吨位；统计结果会输出在日报工程量末尾。</p>
-      </details>
-
-      <button type="button" class="card strip-card" id="issueStrip">
-        <span class="strip-main"><b>四、问题与报验</b><span class="strip-count" id="issueStripCount">0 条</span></span>
-        <span class="strip-arrow">›</span>
-      </button>
-      <button type="button" class="card strip-card" id="planStrip">
-        <span class="strip-main"><b>五、明日工作安排</b><span class="strip-count" id="planStripCount">0 条</span></span>
-        <span class="strip-arrow">›</span>
-      </button>
-
-      <details class="card fold-card" id="yesterdayCard" hidden>
-        <summary class="card-head summary-line"><h2>今日待办（昨天计划）</h2><span class="hint-inline" id="yesterdayFrom"></span></summary>
-        <ul class="yesterday-list" id="yesterdayList"></ul>
-        <p class="hint">来自上一天的「明日工作安排」，完成后直接在今天录入工程量。</p>
-      </details>
-    </section>
 
     <!-- ============ 更多：累计 / 数据 / 设置 ============ -->
     <section class="view" id="view-more" hidden>
@@ -297,91 +302,32 @@
         </div>
       </div>
 
-      <div id="view-settings" class="more-pane" hidden>
-        <div id="settingsDirtyHint" class="settings-save-bar">
+      <div id="settingsDirtyHint" class="settings-save-bar">
           <span id="settingsSaveText">设置修改后自动保存</span>
           <button type="button" class="btn primary small" id="saveSettingsBtn">保存全部设置</button>
         </div>
-        <div class="card">
+<div class="card">
           <div class="card-head"><h2>基本设置</h2></div>
           <label class="field"><span>队伍名称</span><input type="text" id="settingsTeam" maxlength="20"></label>
-          <label class="field"><span>日报模板</span>
-            <textarea id="settingsTemplate" rows="11" spellcheck="false"></textarea>
-          </label>
-          <p class="hint">可用占位符：<code>{team}</code> 队伍、<code>{date}</code> 日期、<code>{labor}</code> 人工、<code>{machinery}</code> 机具、<code>{work}</code> 工程量、<code>{issues}</code> 问题与报验、<code>{plan}</code> 明日安排、<code>{cumulative}</code> 累计（可选）。</p>
-          <div class="btn-row">
-            <button type="button" class="btn" id="resetTemplateBtn">恢复默认模板</button>
-          </div>
+          <details class="simple-more" id="templateAdvanced">
+            <summary>日报模板（管理员）</summary>
+            <label class="field"><span>日报模板</span>
+              <textarea id="settingsTemplate" rows="11" spellcheck="false"></textarea>
+            </label>
+            <p class="hint">可用占位符：<code>{team}</code> 队伍、<code>{date}</code> 日期、<code>{labor}</code> 人工、<code>{machinery}</code> 机具、<code>{work}</code> 工程量、<code>{issues}</code> 问题与报验、<code>{plan}</code> 明日安排、<code>{cumulative}</code> 累计（可选）。</p>
+            <div class="btn-row">
+              <button type="button" class="btn" id="resetTemplateBtn">恢复默认模板</button>
+            </div>
+          </details>
         </div>
-
-        <div class="card" id="recommendedCard">
-          <div class="card-head"><h2>推荐预制（按 M1–M5 模型图纸）</h2></div>
-          <p class="hint">按已上传的 M1–M5 模型图纸整理：设备模板 7 项（新增平板车）、任务类型库 18 项（补充钢柱/钢梁/支撑/连接板安装，修正默认单位）、区域/轴线/内容字段预设、单位列表推荐顺序。只替换预制内容，不动队伍名称、日报模板、人员名单和已保存的日报。</p>
-          <div class="btn-row"><button type="button" class="btn" id="restoreRecommendedBtn">恢复推荐预制</button></div>
-        </div>
-
-        <div class="card" id="workerSettingsCard">
-          <div class="card-head"><h2>人员名单</h2></div>
-          <p class="hint">预制本队人员名单。每天在「人工」页点名字即可加入/取消当天出勤名单；只影响之后保存的日报，历史日报不变。</p>
-          <div id="workerSettings"></div>
-          <div class="btn-row"><button type="button" class="btn small" id="addWorkerBtn">＋ 添加人员</button></div>
-        </div>
-
-        <div class="card" id="displayCard">
+<div class="card" id="displayCard">
           <div class="card-head"><h2>显示设置</h2></div>
           <div class="toggle-row">
             <label class="toggle-line"><input type="checkbox" id="darkModeToggle"> 暗色模式</label>
             <label class="toggle-line"><input type="checkbox" id="largeFontToggle"> 大字模式</label>
           </div>
         </div>
-
-        <div class="card">
-          <div class="card-head"><h2>设备模板</h2></div>
-          <p class="hint">机具页快捷按钮和默认单位 / 默认小时。可改名、改单位、改默认小时、上下排序或删除；手动在机具页填写的设备也可「存为快捷项」。</p>
-          <div id="machineSettingsRows"></div>
-          <div class="btn-row"><button type="button" class="btn small" id="addMachineTemplateBtn">＋ 添加设备</button></div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <h2>任务类型库</h2>
-            <button type="button" class="btn mini" id="resetTaskTypesBtn">恢复默认</button>
-          </div>
-          <p class="hint">每个类型绑定默认单位、阶段和自动成句模板。模板占位符：<code>{area}</code> 区域、<code>{axis}</code> 轴线、<code>{desc}</code> 内容、<code>{type}</code> 类型名、<code>{qty}</code> 数量、<code>{unit}</code> 单位、<code>{persons}</code> 人数、<code>{note}</code> 备注。</p>
-          <div id="taskTypeSettings"></div>
-          <div class="btn-row"><button type="button" class="btn small" id="addTaskTypeBtn">＋ 添加类型</button></div>
-        </div>
-
-        <div class="card">
-          <div class="card-head"><h2>工序任务字段预设</h2></div>
-          <p class="hint">为工序任务的「区域 / 轴线 / 内容」准备可预制选项，任务卡片里可直接下拉快选，也可只保留输入；另会自动记住最近使用过的值。可增删、排序。按 M1–M5 模型图纸预置：区域 PR-12-M1～M5；轴线会按区域自动给出数字轴（如 05轴）/字母轴（A轴/B轴…）；内容 12 项。</p>
-          <div class="tp-editors">
-            <div class="tp-editor" data-tp-kind="area"><div class="tp-editor-head"><b>区域</b><button type="button" class="btn mini" data-tp-add="area">＋ 添加</button></div><div class="tp-rows" id="taskPresetArea"></div></div>
-            <div class="tp-editor" data-tp-kind="axis"><div class="tp-editor-head"><b>轴线</b><button type="button" class="btn mini" data-tp-add="axis">＋ 添加</button></div><div class="tp-rows" id="taskPresetAxis"></div></div>
-            <div class="tp-editor" data-tp-kind="desc"><div class="tp-editor-head"><b>内容</b><button type="button" class="btn mini" data-tp-add="desc">＋ 添加</button></div><div class="tp-rows" id="taskPresetDesc"></div></div>
-          </div>
-          <div class="preset-batch">
-            <div class="pb-head"><b>批量添加预设</b><span class="hint">每行一条，重复自动跳过</span></div>
-            <div class="pb-row">
-              <select id="presetBatchKind" class="pb-select" aria-label="预设类别">
-                <option value="area">区域</option>
-                <option value="axis">轴线</option>
-                <option value="desc">内容</option>
-              </select>
-              <button type="button" class="btn small" id="presetBatchAddBtn">批量添加到预设</button>
-            </div>
-            <textarea id="presetBatchText" rows="2" placeholder="每行一条，例如：&#10;PR-12-M1&#10;05轴"></textarea>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head"><h2>单位列表</h2></div>
-          <p class="hint">用逗号或顿号分隔，推荐顺序：件、套、根、片、块、条、个、组、吨、米、台、辆、车、包、处、项、人。修改后只影响之后的任务单位下拉与编辑；历史日报里已保存的文字不变。</p>
-          <input type="text" id="settingsUnits" placeholder="件、套、根、片、块、条、个、组、吨、米、台、辆、车、包、处、项、人">
-          <p class="hint">所有设置修改后自动保存并生效；也可点上方「保存全部设置」立即保存。点「恢复推荐预制」按 M1–M5 模型图纸恢复推荐内容（不改队伍、模板、人员与历史日报）。</p>
-        </div>
-
-        <div class="card" id="modelSettingsCard">
+<div class="card" id="modelSettingsCard">
           <div class="card-head"><h2>工段模型管理</h2></div>
           <div class="hint" id="modelSettingsInfo">当前工段：PR-12-M2</div>
           <label class="field"><span>选择工段模型</span><select id="modelAreaSelect"></select></label>
@@ -396,41 +342,98 @@
           <div class="hint" id="modelSettingsStatus"></div>
           <p class="hint">3D 模型包约 3–8 MB，首次打开 3D 选件时联网下载，之后可离线使用；模型更新后如本地还是旧版本，工程量页和 3D 选件页都会提示「点此更新」。切换工段后，已装台账仍按各区域编号保存。</p>
         </div>
-
-        <div class="card">
-          <div class="card-head"><h2>版本与回退</h2></div>
-          <p class="hint">当前版本：<b id="appVersionText">v1.14.2</b>（数据格式 v4）。有新版时本页顶部会出现更新提示；点「立即更新」会先保存草稿、只清理页面缓存并刷新，已下载的 3D 模型和本地数据不会丢。数据里保留了旧版 v1.2 兼容字段，回退旧版后仍可读取；如遇问题管理员可从代码仓库一键回退。</p>
-          <div class="btn-row">
-            <button type="button" class="btn small" id="checkUpdateBtn">检查更新</button>
-            <button type="button" class="btn small" id="showUpdateNotesBtn">查看更新内容</button>
-            <button type="button" class="btn small" id="exportLegacyBtn">导出 v1.2 兼容备份</button>
+        <details class="card admin-details" id="adminSettings">
+          <summary class="card-head summary-line"><h2>管理员设置</h2><span class="hint-inline">模板 · 人员 · 设备 · 任务类型 · 单位 · 版本</span></summary>
+          <div class="admin-body">
+  <div class="card" id="recommendedCard">
+            <div class="card-head"><h2>推荐预制（按 M1–M5 模型图纸）</h2></div>
+            <p class="hint">按已上传的 M1–M5 模型图纸整理：设备模板 7 项（新增平板车）、任务类型库 18 项（补充钢柱/钢梁/支撑/连接板安装，修正默认单位）、区域/轴线/内容字段预设、单位列表推荐顺序。只替换预制内容，不动队伍名称、日报模板、人员名单和已保存的日报。</p>
+            <div class="btn-row"><button type="button" class="btn" id="restoreRecommendedBtn">恢复推荐预制</button></div>
           </div>
-          <div class="hint" id="versionStatus"></div>
-          <details class="hint">
-            <summary>回退步骤（管理员）</summary>
+  <div class="card" id="workerSettingsCard">
+            <div class="card-head"><h2>人员名单</h2></div>
+            <p class="hint">预制本队人员名单。每天在「人工」页点名字即可加入/取消当天出勤名单；只影响之后保存的日报，历史日报不变。</p>
+            <div id="workerSettings"></div>
+            <div class="btn-row"><button type="button" class="btn small" id="addWorkerBtn">＋ 添加人员</button></div>
+          </div>
+  <div class="card">
+            <div class="card-head"><h2>设备模板</h2></div>
+            <p class="hint">机具页快捷按钮和默认单位 / 默认小时。可改名、改单位、改默认小时、上下排序或删除；手动在机具页填写的设备也可「存为快捷项」。</p>
+            <div id="machineSettingsRows"></div>
+            <div class="btn-row"><button type="button" class="btn small" id="addMachineTemplateBtn">＋ 添加设备</button></div>
+          </div>
+  <div class="card">
+            <div class="card-head">
+              <h2>任务类型库</h2>
+              <button type="button" class="btn mini" id="resetTaskTypesBtn">恢复默认</button>
+            </div>
+            <p class="hint">每个类型绑定默认单位、阶段和自动成句模板。模板占位符：<code>{area}</code> 区域、<code>{axis}</code> 轴线、<code>{desc}</code> 内容、<code>{type}</code> 类型名、<code>{qty}</code> 数量、<code>{unit}</code> 单位、<code>{persons}</code> 人数、<code>{note}</code> 备注。</p>
+            <div id="taskTypeSettings"></div>
+            <div class="btn-row"><button type="button" class="btn small" id="addTaskTypeBtn">＋ 添加类型</button></div>
+          </div>
+  <div class="card">
+            <div class="card-head"><h2>工序任务字段预设</h2></div>
+            <p class="hint">为工序任务的「区域 / 轴线 / 内容」准备可预制选项，任务卡片里可直接下拉快选，也可只保留输入；另会自动记住最近使用过的值。可增删、排序。按 M1–M5 模型图纸预置：区域 PR-12-M1～M5；轴线会按区域自动给出数字轴（如 05轴）/字母轴（A轴/B轴…）；内容 12 项。</p>
+            <div class="tp-editors">
+              <div class="tp-editor" data-tp-kind="area"><div class="tp-editor-head"><b>区域</b><button type="button" class="btn mini" data-tp-add="area">＋ 添加</button></div><div class="tp-rows" id="taskPresetArea"></div></div>
+              <div class="tp-editor" data-tp-kind="axis"><div class="tp-editor-head"><b>轴线</b><button type="button" class="btn mini" data-tp-add="axis">＋ 添加</button></div><div class="tp-rows" id="taskPresetAxis"></div></div>
+              <div class="tp-editor" data-tp-kind="desc"><div class="tp-editor-head"><b>内容</b><button type="button" class="btn mini" data-tp-add="desc">＋ 添加</button></div><div class="tp-rows" id="taskPresetDesc"></div></div>
+            </div>
+            <div class="preset-batch">
+              <div class="pb-head"><b>批量添加预设</b><span class="hint">每行一条，重复自动跳过</span></div>
+              <div class="pb-row">
+                <select id="presetBatchKind" class="pb-select" aria-label="预设类别">
+                  <option value="area">区域</option>
+                  <option value="axis">轴线</option>
+                  <option value="desc">内容</option>
+                </select>
+                <button type="button" class="btn small" id="presetBatchAddBtn">批量添加到预设</button>
+              </div>
+              <textarea id="presetBatchText" rows="2" placeholder="每行一条，例如：&#10;PR-12-M1&#10;05轴"></textarea>
+            </div>
+          </div>
+  <div class="card">
+            <div class="card-head"><h2>单位列表</h2></div>
+            <p class="hint">用逗号或顿号分隔，推荐顺序：件、套、根、片、块、条、个、组、吨、米、台、辆、车、包、处、项、人。修改后只影响之后的任务单位下拉与编辑；历史日报里已保存的文字不变。</p>
+            <input type="text" id="settingsUnits" placeholder="件、套、根、片、块、条、个、组、吨、米、台、辆、车、包、处、项、人">
+            <p class="hint">所有设置修改后自动保存并生效；也可点上方「保存全部设置」立即保存。点「恢复推荐预制」按 M1–M5 模型图纸恢复推荐内容（不改队伍、模板、人员与历史日报）。</p>
+          </div>
+  <div class="card">
+            <div class="card-head"><h2>版本与回退</h2></div>
+            <p class="hint">当前版本：<b id="appVersionText">v1.15.0</b>（数据格式 v4）。有新版时本页顶部会出现更新提示；点「立即更新」会先保存草稿、只清理页面缓存并刷新，已下载的 3D 模型和本地数据不会丢。数据里保留了旧版 v1.2 兼容字段，回退旧版后仍可读取；如遇问题管理员可从代码仓库一键回退。</p>
+            <div class="btn-row">
+              <button type="button" class="btn small" id="checkUpdateBtn">检查更新</button>
+              <button type="button" class="btn small" id="showUpdateNotesBtn">查看更新内容</button>
+              <button type="button" class="btn small" id="exportLegacyBtn">导出 v1.2 兼容备份</button>
+            </div>
+            <div class="hint" id="versionStatus"></div>
+            <details class="hint">
+              <summary>回退步骤（管理员）</summary>
+              <ol class="help-list">
+                <li>在代码仓库执行 <code>scripts/rollback.sh v1.2.0</code>（或把本版提交 <code>git revert</code> 后推送）。</li>
+                <li>手机端关闭重开应用，或点上面的「检查更新」刷新到旧版。</li>
+                <li>旧版若日报模板里出现 <code>{issues}</code> 字样，在旧版「设置 → 恢复默认模板」点一下即可，数据不受影响。</li>
+                <li>需要把当前数据带到旧版时，先点「导出 v1.2 兼容备份」，再到旧版「数据 → 导入备份」导入。</li>
+              </ol>
+            </details>
+          </div>
+  <div class="card">
+            <div class="card-head"><h2>使用说明</h2></div>
             <ol class="help-list">
-              <li>在代码仓库执行 <code>scripts/rollback.sh v1.2.0</code>（或把本版提交 <code>git revert</code> 后推送）。</li>
-              <li>手机端关闭重开应用，或点上面的「检查更新」刷新到旧版。</li>
-              <li>旧版若日报模板里出现 <code>{issues}</code> 字样，在旧版「设置 → 恢复默认模板」点一下即可，数据不受影响。</li>
-              <li>需要把当前数据带到旧版时，先点「导出 v1.2 兼容备份」，再到旧版「数据 → 导入备份」导入。</li>
+              <li><b>安装到桌面：</b>用 Safari 打开本页 → 点底部「分享」→「添加到主屏幕」。之后点桌面图标即可全屏打开。</li>
+              <li><b>离线：</b>第一次打开后自动缓存；在没有网络时也能正常使用。手机没网不影响数据保存。</li>
+              <li><b>每日填报：</b>底栏「人工」「机具」「工程量」分开填写（数字用滚轮上下滑或点数字直接输入）；「工程量」里点「打开 3D 模型选件」点选主件加入今日，当天选完后点「自动补漏」补连接件；回「今日」点「保存并生成日报」→ 复制到微信群。</li>
+              <li><b>今日已选：</b>工程量页「今日已选构件」默认折叠，展开只显示主件编号；选中后点「查看详情」可看完整信息、修改状态。</li>
+              <li><b>自动带入：</b>新的一天自动复制上一天的人工、机具；上一天的明日安排显示为「今日待办」；未完成/问题件自动带入明日安排（可取消勾选）。</li>
+              <li><b>问题与报验 / 明日安排：</b>在工程量页两个折叠条里，点开可查看自动生成的内容、添加问题或手动加一行明日安排。</li>
+              <li><b>3D 模型选件：</b>单指拖动旋转，双指缩放/平移；点主件查看信息并可「加入今日」，点连接件会自动选中它所属的主件；「批量」可一次多选主件一起加入今日；「清空」一键清除今日选件；当天选完后点「自动补漏」列出缺少的连接板/角钢/螺栓；勾选清单项，对应部位在 3D 里持续闪烁，点「加入所选」批量补入今日。蓝色未装、黄色今日已选、绿色已装；点绿色件可撤销已装。螺栓只汇总进日报，不单独计吨位。点「详情」可看安装位置、方向和配套连接件，并可定位。模型有新版本时顶部会出现更新提示。</li>
+              <li><b>累计 / 数据 / 设置：</b>点右上角「更多」进入；备份和换手机前导出请到「更多 → 数据」。</li>
             </ol>
-          </details>
+            <p class="hint">版本 v1.15.0 · 纯本地离线应用，不会上传任何现场数据。</p>
+          </div>
         </div>
-
-        <div class="card">
-          <div class="card-head"><h2>使用说明</h2></div>
-          <ol class="help-list">
-            <li><b>安装到桌面：</b>用 Safari 打开本页 → 点底部「分享」→「添加到主屏幕」。之后点桌面图标即可全屏打开。</li>
-            <li><b>离线：</b>第一次打开后自动缓存；在没有网络时也能正常使用。手机没网不影响数据保存。</li>
-            <li><b>每日填报：</b>底栏「人工」「机具」「工程量」分开填写（数字用滚轮上下滑或点数字直接输入）；「工程量」里点「打开 3D 模型选件」点选主件加入今日，当天选完后点「自动补漏」补连接件；回「今日」点「保存并生成日报」→ 复制到微信群。</li>
-            <li><b>今日已选：</b>工程量页「今日已选构件」默认折叠，展开只显示主件编号；选中后点「查看详情」可看完整信息、修改状态。</li>
-            <li><b>自动带入：</b>新的一天自动复制上一天的人工、机具；上一天的明日安排显示为「今日待办」；未完成/问题件自动带入明日安排（可取消勾选）。</li>
-            <li><b>问题与报验 / 明日安排：</b>在工程量页两个折叠条里，点开可查看自动生成的内容、添加问题或手动加一行明日安排。</li>
-            <li><b>3D 模型选件：</b>单指拖动旋转，双指缩放/平移；点主件查看信息并可「加入今日」，点连接件会自动选中它所属的主件；「批量」可一次多选主件一起加入今日；「清空」一键清除今日选件；当天选完后点「自动补漏」列出缺少的连接板/角钢/螺栓；勾选清单项，对应部位在 3D 里持续闪烁，点「加入所选」批量补入今日。蓝色未装、黄色今日已选、绿色已装；点绿色件可撤销已装。螺栓只汇总进日报，不单独计吨位。点「详情」可看安装位置、方向和配套连接件，并可定位。模型有新版本时顶部会出现更新提示。</li>
-            <li><b>累计 / 数据 / 设置：</b>点右上角「更多」进入；备份和换手机前导出请到「更多 → 数据」。</li>
-          </ol>
-          <p class="hint">版本 v1.14.2 · 纯本地离线应用，不会上传任何现场数据。</p>
-        </div>
+          </div>
+        </details>
       </div>
     </section>
   </main>
@@ -440,17 +443,13 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M5 8h14M5 8l-3 6a3.5 3.5 0 0 0 6 0L5 8zm14 0-3 6a3.5 3.5 0 0 0 6 0l-3-6M8 21h8"/></svg>
       <span>今日</span>
     </button>
-    <button type="button" class="tab" data-view="labor">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2M9.5 7a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM21 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-      <span>人工</span>
+    <button type="button" class="tab" data-view="model">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5zm0 0v20M3 7l9 5 9-5"/></svg>
+      <span>选件</span>
     </button>
-    <button type="button" class="tab" data-view="machine">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h13l2 4h3v5h-3M3 16h13v-5M8 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM5 7V4h6v3"/></svg>
-      <span>机具</span>
-    </button>
-    <button type="button" class="tab" data-view="works">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
-      <span>工程量</span>
+    <button type="button" class="tab" data-view="more">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      <span>更多</span>
     </button>
   </nav>
 
@@ -578,6 +577,23 @@
     </div>
     <div class="model-stage">
       <canvas id="modelCanvas"></canvas>
+      <button type="button" class="btn mini model-tools-btn" id="modelToolsBtn" aria-label="打开选件工具">工具<span class="tool-badge" id="modelToolsBadge" hidden>0</span></button>
+      <div class="model-today-row" id="modelTodayRow">
+          <span class="mr-label">今日已选</span>
+          <div class="mr-chips" id="modelTodayChips"></div>
+        </div>
+      <div id="modelToolsSheet" class="sheet-mask" hidden>
+        <div class="sheet" role="dialog" aria-label="选件工具">
+          <div class="sheet-head"><b>选件工具</b><button type="button" class="icon-btn" data-close-sheet="modelToolsSheet" aria-label="关闭">×</button></div>
+          <div class="model-views">
+        <button type="button" class="btn mini primary" id="modelLeakBtn">自动补漏</button>
+        <button type="button" class="btn mini" id="modelBatchBtn">批量</button>
+        <button type="button" class="btn mini" id="modelClearBtn">清空</button>
+        <button type="button" class="btn mini" data-mview="iso">复位</button>
+        <button type="button" class="btn mini" data-mview="top">顶视</button>
+        <button type="button" class="btn mini" data-mview="front">前视</button>
+      </div>
+          <div class="model-search-wrap-inline">
       <div class="model-search-wrap">
         <input type="search" id="modelSearchInput" class="model-search" placeholder="搜构件编号 / 规格（如 B-26、HN400）" autocomplete="off" aria-label="搜索构件">
         <div class="model-search-results" id="modelSearchResults" hidden></div>
@@ -590,24 +606,15 @@
           </div>
           <button type="button" class="btn mini mf-axis-btn" id="modelSeqBtn" title="施工顺序分组">分组</button>
         </div>
-        <div class="model-today-row" id="modelTodayRow">
-          <span class="mr-label">今日已选</span>
-          <div class="mr-chips" id="modelTodayChips"></div>
-        </div>
         <div class="model-recent-row" id="modelRecentRow" hidden>
           <span class="mr-label">最近</span>
           <div class="mr-chips" id="modelRecentChips"></div>
         </div>
       </div>
-      <div class="model-loading" id="modelLoading" hidden>正在加载模型…</div>
-      <div class="model-views">
-        <button type="button" class="btn mini primary" id="modelLeakBtn">自动补漏</button>
-        <button type="button" class="btn mini" id="modelBatchBtn">批量</button>
-        <button type="button" class="btn mini" id="modelClearBtn">清空</button>
-        <button type="button" class="btn mini" data-mview="iso">复位</button>
-        <button type="button" class="btn mini" data-mview="top">顶视</button>
-        <button type="button" class="btn mini" data-mview="front">前视</button>
+          </div>
+        </div>
       </div>
+      <div class="model-loading" id="modelLoading" hidden>正在加载模型…</div>
       <button type="button" class="model-update-banner" id="modelUpdateBanner" hidden></button>
       <div class="model-pick-hint" id="modelPickHint" hidden></div>
       <div class="model-prompt" id="modelPrompt" hidden>
@@ -689,6 +696,18 @@
       </div>
     </div>
   </section>
+
+  <div id="installedDateSheet" class="sheet-mask" hidden>
+    <div class="sheet" role="dialog" aria-label="标已装日期">
+      <div class="sheet-head"><b>标已装 · 计入哪天工作量</b><button type="button" class="icon-btn" data-close-sheet="installedDateSheet" aria-label="关闭">×</button></div>
+      <p class="hint" id="installedDateHint"></p>
+      <label class="field"><span>安装完成日期（计入当天工程量）</span><input type="date" id="installedDateInput"></label>
+      <div class="btn-row">
+        <button type="button" class="btn primary" id="installedDateOkBtn">计入所选日期</button>
+        <button type="button" class="btn" data-close-sheet="installedDateSheet">取消</button>
+      </div>
+    </div>
+  </div>
 
   <script src="./vendor/three.min.js"></script>
   <script type="module" src="./js/app.js"></script>

@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.14.2';
+const APP_VERSION = 'v1.15.0';
 const PRE_V3_BACKUP_KEY = 'workload-db-pre-v3';
 const PRE_V4_BACKUP_KEY = 'workload-db-pre-v4';
 const DEFAULT_MODEL_AREA = 'PR-12-M2';
@@ -1283,6 +1283,7 @@ function refreshTodayUI() {
   updateAreaBadge();
   updateLastSaved();
   updateDateLabels();
+  updateDayFoldSummaries();
 }
 
 function setLaborInputs() {
@@ -1327,6 +1328,7 @@ function updateLaborSummary() {
   el.innerHTML =
     `<span>合计 ${fmtNum(t.people)} 人 · 加班 ${fmtNum(t.ot)} 人·时</span>` +
     (state.copiedFrom ? `<span class="warn">已复制 ${fmtDateDot(state.copiedFrom)} 的人工与机具，请按今天修改</span>` : '');
+  updateDayFoldSummaries();
 }
 
 function renderMachineList() {
@@ -1353,6 +1355,7 @@ function renderMachineList() {
       <button type="button" class="icon-btn" data-mdel="${i}" aria-label="删除机具">×</button>
     </div>`;
   }).join('');
+  updateDayFoldSummaries();
 }
 
 function machineEditorRowHTML(m) {
@@ -1493,9 +1496,13 @@ function taskCardHTML(t, i) {
       <label class="tp-field"><span>轴线</span><span class="tp-line"><input type="text" data-tf="axis" value="${esc(t.axis)}" placeholder="如 12-13轴"><select class="tp-select" data-tpreset="axis" aria-label="选择轴线预设">${taskPresetOptionsHTML('axis', t.axis, t.area)}</select></span></label>
       <label class="wide tp-field"><span>内容</span><span class="tp-line"><input type="text" data-tf="desc" value="${esc(t.desc)}" placeholder="如 横梁 / 斜撑 / 倒运"><select class="tp-select" data-tpreset="desc" aria-label="选择内容预设">${taskPresetOptionsHTML('desc', t.desc)}</select></span></label>
       <label><span>数量</span><input type="number" inputmode="decimal" min="0" step="1" data-tf="qty" value="${t.qty ? esc(t.qty) : ''}" placeholder="0"></label>
-      <label><span>单位</span><select data-tf="unit">${unitOptions(t.unit || (def && def.unit) || '件')}</select></label>
-      <label><span>人数</span><input type="number" inputmode="numeric" min="0" step="1" data-tf="persons" value="${t.persons ? esc(t.persons) : ''}" placeholder="0"></label>
     </div>
+    <details class="task-adv"><summary>更多（单位 / 人数）</summary>
+      <div class="task-adv-grid">
+        <label><span>单位</span><select data-tf="unit">${unitOptions(t.unit || (def && def.unit) || '件')}</select></label>
+        <label><span>人数</span><input type="number" inputmode="numeric" min="0" step="1" data-tf="persons" value="${t.persons ? esc(t.persons) : ''}" placeholder="0"></label>
+      </div>
+    </details>
     <div class="task-status-row">
       <label><span>状态</span><select data-tf="status">${statusOpts}</select></label>
       ${t.status !== 'done' ? `<label class="task-issue"><span>原因</span><input type="text" data-tf="issue" value="${esc(t.issue)}" placeholder="如 待材料 / 与土建冲突"></label>` : ''}
@@ -1693,6 +1700,7 @@ function renderDerived() {
   renderAutoPlan();
   renderYesterdayTodo();
   updateBomBadge();
+  updateDayFoldSummaries();
 }
 
 /* ---------- 工作区域块 ---------- */
@@ -3094,6 +3102,8 @@ async function applyAppUpdate() {
 
 function showView(view, sub) {
   if (state.view === 'more' && state.moreTab === 'settings' && state.settingsDirty) flushSettingsAutoSave();
+  if (view === 'model') { openModelView(); return; }
+  if (view === 'labor' || view === 'machine' || view === 'works') { showView('today'); openDayFold(view); return; }
   const legacy = { progress: 'more', data: 'more', settings: 'more' };
   let target = legacy[view] || view;
   let moreTab = legacy[view] ? view : sub;
@@ -4009,6 +4019,7 @@ function renderTodayModelPanel() {
       <div class="tmi-sub">${sub}</div>
     </div>`;
   }).join('');
+  updateDayFoldSummaries();
 }
 
 function removePartsFromForm(idSet) {
@@ -5638,6 +5649,9 @@ async function loadModelFromCacheAndRender(areaId, version, manifest) {
 async function openModelView() {
   const sec = $('#viewModel');
   if (!sec) return;
+  state.view = 'model';
+  $$('.tab').forEach(btn => btn.classList.toggle('active', btn.dataset.view === 'model'));
+  const moreBtn = $('#moreBtn'); if (moreBtn) moreBtn.classList.remove('active');
   mv.open = true;
   sec.hidden = false;
   updateModelDateLabel();
@@ -5673,8 +5687,9 @@ function closeModelView() {
   hideModelDialog();
   hideModelToast();
   closePartDetail();
+  const instSheet0 = $('#installedDateSheet'); if (instSheet0) instSheet0.hidden = true; mv.pendingInstall = null;
   if (mv.batchMode) setBatchMode(false, true);
-  refreshTodayUI();
+  showView('today');
 }
 
 function addModelMainWithCheck(mainPart) {
@@ -6542,15 +6557,15 @@ function updateModelSelectionBox() {
 
 function updateLeakButton() {
   const btn = $('#modelLeakBtn');
-  if (!btn) return;
+  const badge = $('#modelToolsBadge');
   const mains = (state.form && state.form.parts || []).filter(e => {
     const p = mv.partsById.get(String(e.id));
     return p && p.selectable;
   }).length;
-  if (!mains) { btn.textContent = '自动补漏'; return; }
-  const items = computeModelLeakItems();
-  const stats = leakStats(items);
-  btn.textContent = stats.total ? `自动补漏 ${fmtNum(stats.total)}` : '已补齐';
+  const items = mains && mv.loaded ? computeModelLeakItems() : [];
+  const stats = mains ? leakStats(items) : { total: 0 };
+  if (btn) btn.textContent = !mains ? '自动补漏' : (stats.total ? `自动补漏 ${fmtNum(stats.total)}` : '已补齐');
+  if (badge) { badge.hidden = !stats.total; badge.textContent = stats.total > 99 ? '99+' : String(stats.total); }
 }
 
 function connectorOwnersInstalled(connectorId, todayIds, green) {
@@ -7272,29 +7287,105 @@ function seqGroupMarkInstalled(key) {
     }
   }
   if (!toMark.size) { toast(`${g.name} 没有需要标已装的构件`); return false; }
-  if (toMark.size > 1 && !confirm(`将「${g.name}」的 ${toMark.size} 件未装构件标为已装？\n会加入今日清单并随今日日报保存。`)) return false;
-  const snapshot = takeSelectionSnapshot();
+  mv.pendingInstall = { key: String(key), name: g.name, entries: [...toMark.values()].map(x => ({ partId: String(x.part.id), via: String(x.via) })) };
+  const sheet = $('#installedDateSheet');
+  const input = $('#installedDateInput');
+  const hint = $('#installedDateHint');
+  if (!sheet || !input) { toast('缺少日期选择界面'); return false; }
+  input.value = state.form.date || isoDate();
+  if (hint) hint.textContent = `「${g.name}」共 ${toMark.size} 件：将计入所选日期的工程量（吨位、模型选件与螺栓清单），不会自动算到今天。`;
+  sheet.hidden = false;
+  return true;
+}
+
+function ensureInstalledWorkCodes(rec, marks) {
+  if (!rec || !Array.isArray(marks) || !marks.length) return;
+  const area = modelArea();
+  const areaId = area ? area.id : modelAreaId();
+  if (!areaId) return;
+  if (!Array.isArray(rec.works)) rec.works = [];
+  let w = rec.works.find(x => x.areaId === areaId);
+  if (!w) { w = { areaId, desc: '', codes: [] }; rec.works.push(w); }
+  if (!Array.isArray(w.codes)) w.codes = [];
+  for (const mark of marks) {
+    if (!mark) continue;
+    let limit = 0;
+    if (area) { const it = (area.items || []).find(x => x.code === mark); limit = it ? Math.max(0, Math.round(Number(it.qty) || 0)) : 0; }
+    const used = w.codes.filter(c => c === mark).length;
+    if (limit && used >= limit) continue;
+    w.codes.push(mark);
+  }
+}
+
+function applyGroupInstalled(dateStr) {
+  const pending = mv.pendingInstall;
+  if (!pending || !state.form) return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ''))) { toast('请选择正确的日期'); return; }
+  const targetDate = String(dateStr);
+  const entries = pending.entries.map(x => {
+    const part = mv.partsById.get(String(x.partId));
+    return part ? { part, via: String(x.via || part.id) } : null;
+  }).filter(Boolean);
+  if (!entries.length) { mv.pendingInstall = null; return; }
   let marked = 0;
-  for (const { part, via } of toMark.values()) {
-    const id = String(part.id);
-    const existing = (state.form.parts || []).find(p => String(p.id) === id);
-    if (existing) {
-      if (existing.installed) continue;
-      existing.installed = true;
-      marked += 1;
-    } else if (addPartEntry(part, via, { installed: true })) {
+  if (targetDate === state.form.date) {
+    for (const { part, via } of entries) {
+      const id = String(part.id);
+      const existing = (state.form.parts || []).find(p => String(p.id) === id);
+      if (existing) {
+        if (existing.installed) continue;
+        existing.installed = true;
+        marked += 1;
+      } else if (addPartEntry(part, via, { installed: true })) {
+        marked += 1;
+      }
+    }
+    refreshTodayUI();
+    syncModelSelectionState();
+    scheduleDraft();
+  } else {
+    let rec = db.records.find(r => r.date === targetDate);
+    const isNew = !rec;
+    if (!rec) {
+      const lb = blankLabor();
+      rec = {
+        id: uid('rec'), date: targetDate, team: db.settings.team || '', plan: '',
+        labor: lb, manpower: legacyLaborToManpower(lb), machinery: [], machines: [],
+        tasks: [], areaStatus: {}, works: [], parts: [], ignored: [], manualIssues: [],
+        createdAt: Date.now(), updatedAt: Date.now()
+      };
+      db.records.push(rec);
+    }
+    if (!Array.isArray(rec.parts)) rec.parts = [];
+    if (!Array.isArray(rec.ignored)) rec.ignored = [];
+    const marks = [];
+    for (const { part, via } of entries) {
+      const id = String(part.id);
+      if (rec.parts.some(p => String(p.id) === id)) continue;
+      const entry = {
+        id, mark: part.mark || '', kind: part.kind || 'part', spec: part.spec || '',
+        qty: Math.max(1, Math.round(Number(part.qty) || 1)),
+        len: Number(part.length || part.len) || 0,
+        mainId: part.mainId || via, via: via || id, source: 'model', installed: true
+      };
+      if (part.axis) entry.axis = String(part.axis).trim();
+      if (part.elevation !== undefined && part.elevation !== null && part.elevation !== '') entry.elevation = String(part.elevation).trim();
+      if (part.orientText) entry.orientText = String(part.orientText).trim();
+      rec.parts.push(entry);
+      if (part.kind !== 'bolt' && part.mark) marks.push(String(part.mark));
       marked += 1;
     }
+    ensureInstalledWorkCodes(rec, marks);
+    rec.updatedAt = Date.now();
+    saveDb();
+    refreshTodayUI();
+    syncModelSelectionState();
   }
-  if (!marked) { toast(`${g.name} 的构件已标记`); return false; }
-  const text = `已标已装：${g.name} ${marked} 件`;
-  state.lastOp = { type: 'modelAdd', snapshot, text };
-  refreshTodayUI();
-  syncModelSelectionState();
-  scheduleDraft();
-  showModelToast(text);
-  toast(text);
-  return true;
+  const sheet = $('#installedDateSheet'); if (sheet) sheet.hidden = true;
+  mv.pendingInstall = null;
+  const msg = targetDate === isoDate() ? `已标已装并计入今天工作量：${pending.name} ${marked} 件` : `已标已装并计入 ${fmtDateDot(targetDate)} 工作量：${pending.name} ${marked} 件`;
+  state.lastOp = null;
+  toast(msg);
 }
 
 /* ---- 3D 选件：批量 / 一键清空 / 详情 ---- */
@@ -7629,6 +7720,79 @@ function applyNumSheet() {
   target.dispatchEvent(new Event('input', { bubbles: true }));
   target.dispatchEvent(new Event('change', { bubbles: true }));
   closeNumSheet();
+}
+
+function openDayFold(kind) {
+  const k = kind === 'labor' ? 'Labor' : kind === 'machine' ? 'Machine' : 'Works';
+  const fold = $('#fold' + k);
+  if (!fold) return;
+  const body = fold.querySelector('.day-fold-body');
+  const head = fold.querySelector('.day-fold-head');
+  if (body) body.hidden = false;
+  fold.classList.add('open');
+  if (head) { head.setAttribute('aria-expanded','true'); const a = head.querySelector('.dfh-arrow'); if (a) a.textContent = '收起 ›'; }
+  setTimeout(() => { try { fold.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {} }, 30);
+}
+
+function updateDayFoldSummaries() {
+  if (!state.form) return;
+  const f = state.form;
+  const l = $('#foldLaborSum');
+  if (l) {
+    const lines = [];
+    const a = laborGroupLine('主体：', f.labor && f.labor.main || {});
+    const b = laborGroupLine('起重：', f.labor && f.labor.rig || {});
+    if (a) lines.push(a.replace(/：/, ' '));
+    if (b) lines.push(b.replace(/：/, ' '));
+    l.textContent = lines.length ? lines.join(' · ') : '未填，点开填写';
+  }
+  const m = $('#foldMachineSum');
+  if (m) {
+    const list = (f.machinery || []).filter(x => x && (x.name || x.count || x.hours));
+    m.textContent = list.length ? list.map(x => `${x.name || '机具'} ${num(x.count)}${x.unit || '台'}`).join(' · ') : '未填，点开填写';
+  }
+  const w = $('#foldWorksSum');
+  if (w) {
+    const tasks = f.tasks || [];
+    const bits = [];
+    if (tasks.length) bits.push('任务 ' + tasks.length + ' 条');
+    const outParts = (f.parts || []).filter(p => p && p.kind !== 'bolt' && p.kind !== 'plate' && p.kind !== 'angle');
+    if (outParts.length) bits.push('今日已选 ' + outParts.length + ' 件');
+    const areas = (f.works || []).filter(x => x && x.items && x.items.length);
+    if (areas.length) bits.push('图纸编号 ' + areas.length + ' 区');
+    w.textContent = bits.length ? bits.join(' · ') : '未填，点开填写';
+  }
+}
+
+function bindV115Events() {
+  $$('.day-fold-head').forEach(btn => btn.addEventListener('click', () => {
+    const fold = btn.closest('.day-fold');
+    if (!fold) return;
+    const body = fold.querySelector('.day-fold-body');
+    if (!body) return;
+    body.hidden = !body.hidden;
+    fold.classList.toggle('open', !body.hidden);
+    btn.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
+    const a = btn.querySelector('.dfh-arrow');
+    if (a) a.textContent = body.hidden ? '展开 ›' : '收起 ›';
+    if (!body.hidden) updateDayFoldSummaries();
+  }));
+  const toolsBtn = $('#modelToolsBtn');
+  const toolSheet = $('#modelToolsSheet');
+  if (toolsBtn) toolsBtn.addEventListener('click', () => { if (toolSheet) toolSheet.hidden = false; });
+  if (toolSheet) toolSheet.addEventListener('click', e => {
+    if (e.target.closest('[data-close-sheet], [data-mview], #modelLeakBtn, #modelBatchBtn, #modelClearBtn, #modelSeqBtn, .mf-chip, [data-search-part]')) toolSheet.hidden = true;
+  });
+  const instSheet = $('#installedDateSheet');
+  if (instSheet) instSheet.addEventListener('click', e => {
+    if (e.target === instSheet) { instSheet.hidden = true; mv.pendingInstall = null; }
+    if (e.target.closest('[data-close-sheet]')) mv.pendingInstall = null;
+  });
+  const instOk = $('#installedDateOkBtn');
+  if (instOk) instOk.addEventListener('click', () => {
+    const inp = $('#installedDateInput');
+    applyGroupInstalled(inp ? inp.value : '');
+  });
 }
 
 function bindV19Events() {
@@ -8075,6 +8239,7 @@ function init() {
   bindV19Events();
   bindV110Events();
   bindV113Events();
+  bindV115Events();
   initKeyboardGuard();
   applyDisplayPrefs();
   syncSettingsUI();
