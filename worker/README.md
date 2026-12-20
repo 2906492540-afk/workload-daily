@@ -11,7 +11,7 @@
 - D1 数据库：`workload-cloud`（binding 名 `DB`，表 `teams`、`submissions` 已建好）
 - 允许的网页来源：`https://2906492540-afk.github.io`
 - 团队码 `606` 已创建并已下发过云端配置；**v1.20.0 正式版/3D审核已上线**（2026-12-20）。
-- v1.20.0 表结构迁移（已有库执行）：`ALTER TABLE submissions ADD COLUMN version INTEGER NOT NULL DEFAULT 0;` `ALTER TABLE submissions ADD COLUMN base_version INTEGER NOT NULL DEFAULT 0;` `ALTER TABLE submissions ADD COLUMN conflicts_json TEXT NOT NULL DEFAULT '[]';` 再创建 `formal_records(team_code, record_id, date, payload_json, version, approved_at, PRIMARY KEY(team_code,record_id))` 与索引 `idx_formal_team_date`（完整 SQL 见 worker/schema.sql），迁移后执行 `wrangler deploy`。老数据没有正式版：对已有记录重新审核通过一次即可生成 formal_records。
+- v1.20.0 表结构迁移（已有库执行）：直接运行 `npx wrangler d1 execute workload-cloud --remote --file=./migrate_v120.sql`（加 3 列 + 建 formal_records + 把旧 approved 提交回填为正式版 V1；完整新库表见 worker/schema.sql），迁移后执行 `wrangler deploy`。
 - v1.20.0 接口：`GET /api/formal` 返回正式版；`POST /api/review` 支持 `allowConflicts`、`version`（旧版本 409 STALE_REVIEW；冲突未确认 409 REVIEW_CONFLICTS；数据过期 409 STALE_DATA）；`GET /api/records?status=pending|approved|rejected` 筛选审核队列；`POST /api/status` 返回 version/baseVersion/formalVersion。
 - v1.19.0 表结构迁移（已有库执行）：`ALTER TABLE submissions ADD COLUMN status TEXT NOT NULL DEFAULT 'pending';`、`ALTER TABLE submissions ADD COLUMN reviewed_at TEXT NOT NULL DEFAULT '';`、`ALTER TABLE submissions ADD COLUMN review_note TEXT NOT NULL DEFAULT '';`（新库直接执行 `worker/schema.sql` 即可）。
 - 重新部署：`cd worker && npx wrangler deploy`。
