@@ -1,4 +1,4 @@
-const VERSION = 'v1.22.0';
+const VERSION = 'v1.23.0';
 const CACHE = 'workload-' + VERSION;
 
 const ASSETS = [
@@ -8,8 +8,12 @@ const ASSETS = [
   './manifest.webmanifest',
   './admin-manifest.webmanifest',
   './css/style.css',
+  './css/admin.css',
   './js/app.js',
+  './js/admin-console.js',
+  './js/part-areas.js',
   './js/pdf-parse.js',
+  './models/projects.json',
   './vendor/three.min.js',
   './vendor/pdf.min.mjs',
   './vendor/pdf.worker.min.mjs',

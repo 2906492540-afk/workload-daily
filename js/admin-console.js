@@ -1,4 +1,4 @@
-// GPP 项目部管理端（v1.22.0）：多项目 / 多施工队 / 审核 / 台账 / 3D 审阅
+// GPP 项目部管理端（v1.23.0）：多项目 / 多施工队 / 审核 / 台账 / 3D 审阅
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -12,7 +12,9 @@ const state = {
   editingProject: null, editingTeam: null,
   reviewProject: '', reviewTeam: '', reviewStatus: 'pending',
   recProject: '', recTeam: '', recSearch: '',
-  reviewRecords: [], countInfo: {}
+  reviewRecords: [], countInfo: {},
+  cum: { loading: false, loadedAt: 0, error: '', projects: {}, installedByArea: {} },
+  modelCache: new Map(), cur3D: null
 };
 
 /* ---------- 基础 ---------- */
@@ -224,6 +226,8 @@ function renderOverview() {
         <button type="button" class="btn mini" data-org-act="records-project" data-code="${esc(p.code)}">查看台账</button>
       </div>
     </div>`).join('') : '<div class="org-empty">还没有项目。先到「项目管线」新建一条管线（如 PR-12），再给施工队挂上去。</div>';
+  renderCumulative();
+  if (!state.cum.loadedAt && !state.cum.loading) loadCumulative();
   const un = d.unassignedTeams || [];
   $('#orgOverviewUnassigned').innerHTML = un.length ? `<div class="org-card"><h3>未分配项目的施工队（${un.length}）</h3><div class="org-pcard-teams">${un.map(t2 => `<span class="org-chip pending">${esc(t2.teamCode)} ${esc(t2.teamName || '')}</span>`).join('')}</div><div class="org-pcard-actions"><button type="button" class="btn mini" data-org-act="go-teams">去分配项目</button></div></div>` : '';
 }
@@ -497,6 +501,7 @@ async function approveRecord(team, id, ver) {
   }).catch(e => ({ ok: false, err: e.message }));
   if (res && res.ok) {
     toast('已通过，进入正式台账');
+    state.cum.loadedAt = 0;
     await refreshOverview(false);
     await loadReview();
   } else if (res && res.err) toast(res.err);
@@ -516,6 +521,7 @@ async function rejectRecord(team, id, ver) {
   }).catch(e => ({ ok: false, err: e.message }));
   if (res && res.ok) {
     toast('已驳回并退回工人端');
+    state.cum.loadedAt = 0;
     await refreshOverview(false);
     await loadReview();
   } else if (res && res.err) toast(res.err);
@@ -582,6 +588,7 @@ function parseGLB(buffer) {
 }
 function close3D() {
   $('#org3dOverlay').hidden = true;
+  state.cur3D = null;
   if (viewer) {
     try { viewer.renderer.dispose(); } catch (e) {}
     viewer = null;
@@ -614,7 +621,7 @@ function draw3D() {
   v.camera.lookAt(v.target);
   v.renderer.render(v.scene, v.camera);
 }
-function addBox(TH, scene, bbox, color, opacity) {
+function addBox(TH, scene, bbox, color, opacity, withEdges = true) {
   if (!Array.isArray(bbox) || bbox.length !== 6) return null;
   const b = bbox.map(Number); if (!b.every(Number.isFinite)) return null;
   const sx = Math.max(20, b[3] - b[0]), sy = Math.max(20, b[4] - b[1]), sz = Math.max(20, b[5] - b[2]);
@@ -622,33 +629,222 @@ function addBox(TH, scene, bbox, color, opacity) {
   const mesh = new TH.Mesh(geo, new TH.MeshBasicMaterial({ color, transparent: true, opacity: opacity == null ? 0.38 : opacity, depthWrite: false }));
   mesh.position.set((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2);
   scene.add(mesh);
-  const edges = new TH.LineSegments(new TH.EdgesGeometry(geo), new TH.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }));
-  edges.position.copy(mesh.position); scene.add(edges);
+  if (withEdges) {
+    const edges = new TH.LineSegments(new TH.EdgesGeometry(geo), new TH.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }));
+    edges.position.copy(mesh.position); scene.add(edges);
+  }
   return { min: new TH.Vector3(b[0], b[1], b[2]), max: new TH.Vector3(b[3], b[4], b[5]) };
 }
-async function openReview3D(rec) {
+
+/* ---------- 工段反查 / 累计进度（v1.23.0） ---------- */
+function partAreaOfAdmin(p, fallback = '') {
+  const map = (typeof window !== 'undefined' && window.PART_AREA_MAP) ? window.PART_AREA_MAP : null;
+  const id = String((p && p.id) || '');
+  const own = String((p && p.areaId) || '').trim();
+  if (own) return own;
+  if (map && id && map[id]) return String(map[id]);
+  return String(fallback || '');
+}
+async function loadModelData(area) {
+  const key = String(area || '');
+  if (state.modelCache.has(key)) return state.modelCache.get(key);
+  const promise = (async () => {
+    const [partsRes, glbRes] = await Promise.all([
+      fetch(`./models/${encodeURIComponent(key)}/parts.json`, { cache: 'no-store' }),
+      fetch(`./models/${encodeURIComponent(key)}/model.glb`, { cache: 'no-store' })
+    ]);
+    if (!partsRes.ok || !glbRes.ok) return null;
+    const partsJson = await partsRes.json();
+    const byId = new Map((partsJson.parts || []).map(p => [String(p.id), p]));
+    const glb = parseGLB(await glbRes.arrayBuffer());
+    return { area: key, partsJson, byId, glb };
+  })();
+  state.modelCache.set(key, promise);
+  return promise;
+}
+
+async function loadCumulative(force = false) {
+  if (!force && state.cum.loadedAt) return;
+  if (state.cum.loading) return;
+  state.cum.loading = true; state.cum.error = '';
+  renderCumulative();
+  try {
+    const [ov, data] = await Promise.all([
+      api('/api/org/overview'),
+      api('/api/org/records?status=approved')
+    ]);
+    state.overview = ov;
+    const recs = Array.isArray(data.records) ? data.records : [];
+    const teamProject = {};
+    for (const p of (ov.projects || [])) for (const t of (p.teams || [])) if (t && t.teamCode) teamProject[String(t.teamCode)] = p;
+    const res = {}; const installedByArea = {};
+    for (const proj of (ov.projects || [])) {
+      const areas = (proj.config && Array.isArray(proj.config.areas)) ? proj.config.areas : [];
+      const projRecs = recs.filter(r => {
+        const tp = teamProject[String(r.teamCode)];
+        return tp && String(tp.code) === String(proj.code);
+      });
+      let totalDone = 0, totalPlan = 0;
+      const areaRows = [];
+      for (const a of areas) {
+        const areaId = String(a && a.id || '').trim();
+        if (!areaId) continue;
+        const aName = String((a && a.name) || areaId);
+        const md = await loadModelData(areaId);
+        let totalParts = 0, installedCount = 0, doneTon = 0, planTon = Number(a && a.totalTon) || 0, hasModel = !!md;
+        if (md) {
+          const parts = md.partsJson.parts || [];
+          totalParts = parts.length;
+          const explicit = new Set();
+          const oldCounts = new Map();
+          for (const rec of projRecs) {
+            const pl = rec.payload || {};
+            for (const p of (Array.isArray(pl.parts) ? pl.parts : [])) {
+              if (!p || !p.id) continue;
+              if (partAreaOfAdmin(p) !== areaId) continue;
+              explicit.add(String(p.id));
+            }
+            for (const w of (Array.isArray(pl.works) ? pl.works : [])) {
+              if (String((w && w.areaId) || '') !== areaId) continue;
+              for (const c of ((w && Array.isArray(w.codes)) ? w.codes : [])) oldCounts.set(String(c), (oldCounts.get(String(c)) || 0) + 1);
+            }
+          }
+          // 显式选件已覆盖的非螺栓件按 mark 抵消 works 里的数量，剩余 works 按 mark 顺次归入模型件
+          const covered = new Map();
+          for (const id of explicit) {
+            const p = md.byId.get(id);
+            if (p && p.kind !== 'bolt' && p.mark) covered.set(String(p.mark), (covered.get(String(p.mark)) || 0) + 1);
+          }
+          for (const [mk, n] of covered) {
+            const left = (oldCounts.get(mk) || 0) - n;
+            if (left > 0) oldCounts.set(mk, left); else oldCounts.delete(mk);
+          }
+          for (const p of parts) {
+            if (!p || p.kind === 'bolt' || !p.mark) continue;
+            const mk = String(p.mark);
+            const left = oldCounts.get(mk) || 0;
+            if (left > 0 && !explicit.has(String(p.id))) { explicit.add(String(p.id)); oldCounts.set(mk, left - 1); }
+          }
+          const installed = new Set([...explicit].filter(id => md.byId.has(id)));
+          installedCount = installed.size;
+          let nonBoltTon = 0;
+          for (const p of parts) {
+            const w = Number(p.weight) || 0;
+            if (p.kind === 'bolt') continue;
+            nonBoltTon += w;
+            if (installed.has(String(p.id))) doneTon += w;
+          }
+          doneTon /= 1000; nonBoltTon /= 1000;
+          if (!(planTon > 0)) planTon = nonBoltTon;
+          installedByArea[areaId] = installed;
+        } else {
+          // 暂无模型：按该项目该工段的 works codes 粗略统计已报工程量（去重 mark 数）
+          const codes = new Set();
+          for (const rec of projRecs) {
+            const pl = rec.payload || {};
+            for (const w of (Array.isArray(pl.works) ? pl.works : [])) {
+              if (String((w && w.areaId) || '') !== areaId) continue;
+              for (const c of ((w && Array.isArray(w.codes)) ? w.codes : [])) codes.add(String(c));
+            }
+          }
+          installedCount = codes.size;
+        }
+        const pct = planTon > 0 ? Math.max(0, Math.min(100, doneTon / planTon * 100)) : 0;
+        totalDone += doneTon; totalPlan += planTon;
+        areaRows.push({ id: areaId, name: aName, hasModel, totalParts, installedCount, doneTon, planTon, pct });
+      }
+      res[proj.code] = {
+        code: proj.code, name: proj.name, totalDone, totalPlan,
+        pct: totalPlan > 0 ? Math.max(0, Math.min(100, totalDone / totalPlan * 100)) : 0,
+        areas: areaRows
+      };
+    }
+    state.cum.projects = res;
+    state.cum.installedByArea = installedByArea;
+    state.cum.loadedAt = Date.now();
+  } catch (e) {
+    state.cum.error = e && e.message ? e.message : String(e);
+  }
+  state.cum.loading = false;
+  renderCumulative();
+}
+
+function renderCumulative() {
+  const el = $('#orgCumulative'); if (!el) return;
+  if (state.cum.loading && !state.cum.loadedAt) { el.innerHTML = '<div class="org-empty">正在按正式版日报计算累计进度…</div>'; return; }
+  if (state.cum.error) { el.innerHTML = `<div class="org-empty">累计统计失败：${esc(state.cum.error)}</div>`; return; }
+  const projects = Object.values(state.cum.projects || {});
+  if (!projects.length) { el.innerHTML = '<div class="org-empty">还没有可统计的项目（需先配置工程区域并同步模型）。</div>'; return; }
+  el.innerHTML = projects.map(p => `
+    <div class="org-cum-proj">
+      <div class="org-cum-projhead">
+        <div class="org-cum-title"><b>${esc(p.code)}</b> ${esc(p.name)}</div>
+        <div class="org-cum-total">累计 ${p.totalDone.toFixed(2)} / 计划 ${p.totalPlan.toFixed(2)} t · <b>${p.pct.toFixed(1)}%</b></div>
+      </div>
+      <div class="org-cum-areas">
+        ${p.areas.length ? p.areas.map(a => `
+          <div class="org-cum-area">
+            <div class="org-cum-aname"><b>${esc(a.id)}</b><span>${esc(a.name)}</span></div>
+            ${a.hasModel ? `<div class="org-cum-bar"><i style="width:${a.pct.toFixed(1)}%"></i></div>
+            <div class="org-cum-aval">${a.doneTon.toFixed(2)} / ${a.planTon.toFixed(2)} t（${a.pct.toFixed(1)}%）· 已装 ${a.installedCount}/${a.totalParts} 件</div>
+            <button type="button" class="btn mini" data-org-act="cum-3d" data-project="${esc(p.code)}" data-area="${esc(a.id)}">3D 看累计</button>`
+            : `<div class="org-cum-aval">暂无 3D 模型（已报 ${a.installedCount} 项工程量）</div>`}
+          </div>`).join('') : '<div class="org-empty">该项目还没有配置工程区域</div>'}
+      </div>
+    </div>`).join('');
+}
+
+/* ---------- 3D 查看（审核 / 累计） ---------- */
+function reviewGroups(rec) {
+  const groups = new Map();
+  const ensure = a => { if (!groups.has(a)) groups.set(a, { candidate: new Set(), formal: new Set(), conflict: new Set() }); return groups.get(a); };
   const payload = rec.payload || {};
-  const parts = Array.isArray(payload.parts) ? payload.parts.filter(p => p && (p.id || p.mark)) : [];
-  if (!parts.length) { toast('这条日报没有 3D 选件记录，只能看文字内容'); return; }
-  const areaIds = [...new Set(parts.map(p => String(p.areaId || '')).filter(Boolean))];
-  const area = areaIds[0] || '';
-  if (!area || areaIds.length > 1) { toast('该日报没有工段信息或包含多个工段，无法定位 3D 模型'); return; }
+  const candAreaById = new Map();
+  for (const p of (Array.isArray(payload.parts) ? payload.parts : [])) {
+    if (!p || !(p.id || p.mark)) continue;
+    const id = p.id ? String(p.id) : 'm:' + String(p.mark);
+    const area = partAreaOfAdmin(p);
+    if (!area) continue;
+    ensure(area).candidate.add(id);
+    if (p.id) candAreaById.set(String(p.id), area);
+  }
+  const formalParts = (rec.formalPayload && Array.isArray(rec.formalPayload.parts)) ? rec.formalPayload.parts : [];
+  for (const p of formalParts) {
+    if (!p || !p.id) continue;
+    const id = String(p.id);
+    const area = partAreaOfAdmin(p) || candAreaById.get(id) || '';
+    if (!area) continue;
+    ensure(area).formal.add(id);
+  }
+  for (const c of (rec.conflicts || [])) {
+    if (!c || c.type !== 'duplicate' || !c.key) continue;
+    const key = String(c.key);
+    const area = partAreaOfAdmin({ id: key }) || candAreaById.get(key) || '';
+    if (!area) continue;
+    ensure(area).conflict.add(key);
+  }
+  return groups;
+}
+
+async function open3DScene(opt) {
   const overlay = $('#org3dOverlay'); overlay.hidden = false;
-  $('#org3dTitle').textContent = `3D 审核查看 · ${rec.date} · ${rec.teamName || rec.teamCode}`;
-  $('#org3dLegend').textContent = '黄=本次提交 · 绿=当前正式版 · 红=冲突/重复';
-  $('#org3dFoot').textContent = '拖动旋转，滚轮缩放。模型较大时需要加载几秒…';
+  $('#org3dTitle').textContent = opt.title || '3D 查看';
+  $('#org3dLegend').textContent = opt.legend || '';
+  $('#org3dFoot').textContent = '模型加载中…';
+  const chipsEl = $('#org3dAreas');
+  const chips = opt.chips || [];
+  if (chips.length > 1) {
+    chipsEl.hidden = false;
+    chipsEl.innerHTML = chips.map(a => `<button type="button" class="org3d-chip${a === opt.area ? ' active' : ''}" data-3d-area="${esc(a)}">${esc(a)}</button>`).join('');
+  } else { chipsEl.hidden = true; chipsEl.innerHTML = ''; }
+  state.cur3D = opt.context || null;
   const canvas = $('#org3dCanvas');
   const TH = window.THREE;
   if (!TH) { $('#org3dFoot').textContent = '3D 组件未加载，请刷新页面重试'; return; }
   try {
-    const [partsRes, glbRes] = await Promise.all([
-      fetch(`./models/${encodeURIComponent(area)}/parts.json`, { cache: 'no-store' }),
-      fetch(`./models/${encodeURIComponent(area)}/model.glb`, { cache: 'no-store' })
-    ]);
-    if (!partsRes.ok || !glbRes.ok) throw new Error('该工段的 3D 模型文件不存在（未上传模型包）');
-    const partsJson = await partsRes.json();
-    const glb = parseGLB(await glbRes.arrayBuffer());
-    const byId = new Map((partsJson.parts || []).map(p => [String(p.id), p]));
+    const md = await loadModelData(opt.area);
+    if (!md) throw new Error('该工段的 3D 模型文件不存在（未上传模型包）');
+    const byId = md.byId, glb = md.glb;
     if (viewer) { try { viewer.renderer.dispose(); } catch (e) {} viewer = null; }
     const renderer = new TH.WebGLRenderer({ canvas, antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -660,35 +856,32 @@ async function openReview3D(rec) {
     geo.setIndex(new TH.BufferAttribute(glb.indices, 1));
     geo.computeVertexNormals();
     scene.add(new TH.Mesh(geo, new TH.MeshLambertMaterial({ color: 0x8ea7c4 })));
-    // 关注构件 id
-    const candidateIds = new Set(); for (const p of parts) if (p.id) candidateIds.add(String(p.id));
-    const conflictIds = new Set();
-    for (const c of (rec.conflicts || [])) if (c && c.type === 'duplicate' && c.key) conflictIds.add(String(c.key));
-    const formalIds = new Set();
-    for (const p of ((rec.formalPayload && Array.isArray(rec.formalPayload.parts)) ? rec.formalPayload.parts : [])) if (p && p.id) formalIds.add(String(p.id));
+    const candidateIds = opt.candidateIds || new Set();
+    const formalIds = opt.formalIds || new Set();
+    const conflictIds = opt.conflictIds || new Set();
+    const totalHighlight = candidateIds.size + formalIds.size + conflictIds.size;
+    const withEdges = totalHighlight <= 180;
     let minB = [Infinity, Infinity, Infinity], maxB = [-Infinity, -Infinity, -Infinity]; let anyBox = false;
     const grow = b => { if (!b) return; anyBox = true; for (let i = 0; i < 3; i++) { minB[i] = Math.min(minB[i], b[i]); maxB[i] = Math.max(maxB[i], b[i + 3]); } };
     const conflictBoxSet = new Set();
     for (const id of formalIds) {
       if (candidateIds.has(id) || conflictIds.has(id)) continue;
       const p = byId.get(id); if (!p) continue;
-      const box = addBox(TH, scene, p.bbox, 0x2fbf71, 0.28); if (box) grow(p.bbox);
+      const box = addBox(TH, scene, p.bbox, 0x2fbf71, 0.3, withEdges); if (box) grow(p.bbox);
     }
     for (const id of conflictIds) {
       if (conflictBoxSet.has(id)) continue; conflictBoxSet.add(id);
       const p = byId.get(id); if (!p) continue;
-      addBox(TH, scene, p.bbox, 0xe74c3c, 0.55); grow(p.bbox);
+      addBox(TH, scene, p.bbox, 0xe74c3c, 0.55, withEdges); grow(p.bbox);
     }
     for (const id of candidateIds) {
       if (conflictIds.has(id)) continue;
       const p = byId.get(id); if (!p) continue;
-      addBox(TH, scene, p.bbox, 0xf2c744, 0.48); grow(p.bbox);
+      addBox(TH, scene, p.bbox, 0xf2c744, 0.48, withEdges); grow(p.bbox);
     }
-    // 相机范围：模型全体
     let sceneMin = [Infinity, Infinity, Infinity], sceneMax = [-Infinity, -Infinity, -Infinity];
     for (let i = 0; i < glb.positions.length; i += 3) for (let k = 0; k < 3; k++) { sceneMin[k] = Math.min(sceneMin[k], glb.positions[i + k]); sceneMax[k] = Math.max(sceneMax[k], glb.positions[i + k]); }
     const useMin = anyBox ? minB : sceneMin, useMax = anyBox ? maxB : sceneMax;
-    // 若关注构件太小，仍以模型整体为中心，避免看不到上下文
     const target = new TH.Vector3((sceneMin[0] + sceneMax[0]) / 2, (sceneMin[1] + sceneMax[1]) / 2, (sceneMin[2] + sceneMax[2]) / 2);
     if (anyBox) {
       const c = new TH.Vector3((useMin[0] + useMax[0]) / 2, (useMin[1] + useMax[1]) / 2, (useMin[2] + useMax[2]) / 2);
@@ -698,12 +891,55 @@ async function openReview3D(rec) {
     let focusSpan = anyBox ? Math.max(useMax[0] - useMin[0], useMax[1] - useMin[1], useMax[2] - useMin[2]) : span;
     focusSpan = Math.max(focusSpan, 600);
     const camera = new TH.PerspectiveCamera(45, 1, 10, 3000000);
-    viewer = { canvas, renderer, scene, camera, target, az: -0.85, el: 0.62, radius: focusSpan * 2.4, minR: 300 };
-    if (candidateIds.size + formalIds.size + conflictIds.size) $('#org3dFoot').textContent = `本次提交 ${candidateIds.size} 件 · 当前正式版 ${formalIds.size} 件 · 冲突 ${conflictIds.size} 件；拖动旋转，滚轮缩放。`;
+    viewer = { canvas, renderer, scene, camera, target, az: -0.85, el: 0.62, radius: Math.max(focusSpan * 1.6, 1200), minR: 300 };
+    if (opt.foot) $('#org3dFoot').textContent = opt.foot;
+    else $('#org3dFoot').textContent = `本次提交 ${candidateIds.size} 件 · 当前正式版 ${formalIds.size} 件 · 冲突 ${conflictIds.size} 件；拖动旋转，滚轮缩放。`;
     draw3D();
   } catch (e) {
     $('#org3dFoot').textContent = '3D 模型加载失败：' + (e.message || e);
   }
+}
+
+async function openReview3D(rec, areaOverride = '') {
+  const groups = reviewGroups(rec);
+  if (!groups.size) {
+    const payload = rec.payload || {};
+    const hasParts = Array.isArray(payload.parts) && payload.parts.length > 0;
+    toast(hasParts ? '这条日报的选件无法对应到任何工段模型，无法定位 3D' : '这条日报没有 3D 选件记录，只能看文字内容');
+    return;
+  }
+  const sorted = [...groups.keys()].sort((a, b) => groups.get(b).candidate.size - groups.get(a).candidate.size);
+  const area = (areaOverride && groups.has(areaOverride)) ? areaOverride : sorted[0];
+  const g = groups.get(area);
+  const chipNote = groups.size > 1 ? `共 ${groups.size} 个工段，可在上方切换；` : '';
+  await open3DScene({
+    area,
+    title: `3D 审核查看 · ${rec.date} · ${rec.teamName || rec.teamCode}`,
+    legend: '黄=本次提交 · 绿=当前正式版 · 红=冲突/重复',
+    candidateIds: g.candidate, formalIds: g.formal, conflictIds: g.conflict,
+    chips: sorted,
+    foot: `当前 ${area}：本次提交 ${g.candidate.size} 件 · 当前正式版 ${g.formal.size} 件 · 冲突 ${g.conflict.size} 件；${chipNote}拖动旋转，滚轮缩放。`,
+    context: { kind: 'review', rec }
+  });
+}
+
+async function openCumulative3D(projectCode, areaOverride = '') {
+  if (!state.cum.loadedAt) await loadCumulative(true);
+  const p = state.cum.projects[projectCode];
+  if (!p) { toast('累计进度尚未加载，请稍后重试'); return; }
+  const areas = (p.areas || []).filter(a => a.hasModel);
+  if (!areas.length) { toast('该项目暂无可用的 3D 模型'); return; }
+  const a = areas.find(x => x.id === areaOverride) || areas[0];
+  const installed = state.cum.installedByArea[a.id] || new Set();
+  await open3DScene({
+    area: a.id,
+    title: `3D 累计已装 · ${projectCode} · ${a.id}`,
+    legend: '绿=已装（正式版日报累计）· 灰=未装',
+    candidateIds: new Set(), formalIds: installed, conflictIds: new Set(),
+    chips: areas.map(x => x.id),
+    foot: `已装 ${a.installedCount}/${a.totalParts} 件 · ${a.doneTon.toFixed(2)} / ${a.planTon.toFixed(2)} t（${a.pct.toFixed(1)}%）；拖动旋转，滚轮缩放。`,
+    context: { kind: 'cum', project: projectCode }
+  });
 }
 
 /* ---------- 设置 ---------- */
@@ -727,7 +963,8 @@ function bindEvents() {
   $('#orgLogoutBtn').onclick = doLogout;
   $('#orgNav') && ($('#orgNav').onclick = () => {});
   $$('.org-tab').forEach(b => b.onclick = () => showTab(b.dataset.orgTab || 'overview'));
-  $('#orgOverviewRefresh').onclick = async () => { try { await refreshOverview(true); renderOverview(); } catch (e) { toast(e.message); } };
+  $('#orgOverviewRefresh').onclick = async () => { try { state.cum.loadedAt = 0; await refreshOverview(true); await loadCumulative(true); renderOverview(); } catch (e) { toast(e.message); } };
+  $('#orgCumRefresh').onclick = () => { loadCumulative(true).catch(e => toast(e.message)); };
   // 通用委托：卡片/行内按钮
   document.addEventListener('click', e => {
     const btn = e.target.closest('[data-org-act]');
@@ -747,6 +984,7 @@ function bindEvents() {
       const rec = source.find(r => r.teamCode === btn.dataset.team && String(r.recordId) === String(btn.dataset.id));
       if (rec) openReview3D(rec);
     }
+    else if (act === 'cum-3d') openCumulative3D(btn.dataset.project, btn.dataset.area);
   });
   // 项目
   $('#orgNewProjectBtn').onclick = () => openProjectEditor(null);
@@ -774,6 +1012,12 @@ function bindEvents() {
   $('#orgPassSaveBtn').onclick = changeOrgPassword;
   // 3D
   $('#org3dCloseBtn').onclick = close3D;
+  $('#org3dAreas').addEventListener('click', e => {
+    const b = e.target.closest('[data-3d-area]'); if (!b || !state.cur3D) return;
+    const area = b.getAttribute('data-3d-area') || b.dataset.area;
+    if (state.cur3D.kind === 'review') openReview3D(state.cur3D.rec, area);
+    else if (state.cur3D.kind === 'cum') openCumulative3D(state.cur3D.project, area);
+  });
   setupPointerRotate($('#org3dCanvas'));
   window.addEventListener('resize', () => { if (viewer) draw3D(); });
   bindDialog();

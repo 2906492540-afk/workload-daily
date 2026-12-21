@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GPP 项目部管理端 · 606队施工日报</title>
-  <link rel="manifest" href="./admin.webmanifest">
+  <link rel="manifest" href="./admin-manifest.webmanifest">
   <meta name="theme-color" content="#0f6b5c">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -65,6 +65,10 @@
         <div class="org-view-head"><h2>总览</h2><button type="button" class="btn mini" id="orgOverviewRefresh">刷新</button></div>
         <div class="org-stat-grid" id="orgStats"></div>
         <div id="orgOverviewProjects" class="org-project-cards"></div>
+        <div class="org-card org-cum-card">
+          <div class="org-cum-top"><h3>累计进度（正式版）</h3><button type="button" class="btn mini" id="orgCumRefresh">刷新累计</button></div>
+          <div id="orgCumulative" class="org-cum"><div class="org-empty">登录后自动统计…</div></div>
+        </div>
         <div id="orgOverviewUnassigned"></div>
       </section>
 
@@ -167,6 +171,7 @@
       <div><b id="org3dTitle">3D 审核查看</b><span class="org3d-legend" id="org3dLegend"></span></div>
       <button type="button" class="btn mini" id="org3dCloseBtn">关闭</button>
     </div>
+    <div id="org3dAreas" class="org3d-areas" hidden></div>
     <canvas id="org3dCanvas"></canvas>
     <div class="org3d-foot" id="org3dFoot"></div>
   </div>
@@ -186,6 +191,7 @@
 
   <div id="orgToast" class="toast" hidden></div>
   <script src="./vendor/three.min.js"></script>
+  <script src="./js/part-areas.js"></script>
   <script type="module" src="./js/admin-console.js"></script>
 </body>
 </html>

@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.22.0';
+const APP_VERSION = 'v1.23.0';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
@@ -3962,13 +3962,19 @@ function modelFileUrl(areaId, file, version) {
   return `./models/${encodeURIComponent(areaId)}/${String(file).replace(/^\.\//, '')}?v=${encodeURIComponent(version)}`;
 }
 
+function partAreaFromMap(id) {
+  const map = (typeof window !== 'undefined' && window.PART_AREA_MAP) ? window.PART_AREA_MAP : null;
+  return (map && map[String(id || '')]) ? String(map[String(id || '')]) : '';
+}
+
 function normalizePart(p, defaultAreaId = '') {
   if (!p || typeof p !== 'object') return null;
   const id = String(p.id || '').trim();
   if (!id) return null;
   const out = {
     id,
-    areaId: String(p.areaId || defaultAreaId || '').trim(),
+    // v1.23.0: 旧版记录没有 areaId 时按构件 id 反查所属工段，避免历史已装被算到别的工段/丢掉
+    areaId: String(p.areaId || partAreaFromMap(id) || defaultAreaId || '').trim(),
     mark: String(p.mark || '').trim(),
     kind: String(p.kind || 'part').trim(),
     spec: String(p.spec || '').trim(),
@@ -8746,10 +8752,21 @@ function cloudAuthoritativeRecords(excludeRecordId) {
   const list = Array.isArray(e.records) ? e.records : [];
   return list.map(x => {
     if (!x) return null;
-    const p = Object.assign({}, x.payload || {});
-    p.id = p.id || x.recordId;
-    p.date = p.date || x.date;
-    return p;
+    const raw = Object.assign({}, x.payload || {});
+    raw.id = raw.id || x.recordId;
+    raw.date = raw.date || x.date;
+    // v1.23.0: 云端历史正式版记录可能没有 parts[].areaId，归一化时按构件 id 反查工段补齐；
+    // 一次记录跨多个工段、又无法反查的旧 part 才回落到空（不强行归到当前工段，避免串工段）
+    const works = (Array.isArray(raw.works) ? raw.works : []).map(w => ({
+      areaId: String((w && w.areaId) || '').trim(),
+      desc: String((w && w.desc) || ''),
+      codes: (w && Array.isArray(w.codes)) ? w.codes.slice() : []
+    }));
+    const workAreas = [...new Set(works.map(w => w.areaId).filter(Boolean))];
+    const fallbackArea = workAreas.length === 1 ? workAreas[0] : '';
+    raw.works = works;
+    raw.parts = normalizeParts(raw.parts || [], fallbackArea);
+    return raw;
   }).filter(r => r && r.id && /^\d{4}-\d{2}-\d{2}$/.test(String(r.date || '')) && String(r.id) !== String(excludeRecordId || ''));
 }
 function cloudSourceRecords(excludeRecordId) {
