@@ -35,7 +35,7 @@ function corsHeaders(env, request) {
   let allow = '';
   if (allowed.includes('*')) allow = '*';
   else if (origin && allowed.includes(origin)) allow = origin;
-  const base = { 'Access-Control-Allow-Methods': 'GET,POST,PUT,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, X-Team-Code, X-Admin-Password', 'Access-Control-Max-Age': '86400', 'Vary': 'Origin' };
+  const base = { 'Access-Control-Allow-Methods': 'GET,POST,PUT,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, X-Team-Code, X-Admin-Password, X-Team-Init-Key', 'Access-Control-Max-Age': '86400', 'Vary': 'Origin' };
   if (allow) base['Access-Control-Allow-Origin'] = allow;
   return base;
 }
@@ -51,6 +51,17 @@ function httpError(status, code, message, extra) {
   e.expose = true;
   if (extra) Object.assign(e, extra);
   return e;
+}
+
+// v1.21.0: creating a team requires the deployment-level init key (TEAM_INIT_KEY secret).
+// If the env var is not configured, behave as before (local tests / legacy deployments).
+function requireInitKey(env, request) {
+  const expected = String(env.TEAM_INIT_KEY || '').trim();
+  if (!expected) return;
+  const got = decodeHeader(request, 'X-Team-Init-Key').trim();
+  if (!got || got !== expected) {
+    throw httpError(403, 'TEAM_INIT_LOCKED', '创建云端队伍需要建队密钥，请向技术部门索取');
+  }
 }
 
 function decodeHeader(request, name) {
@@ -268,6 +279,7 @@ async function handle(request, env, path) {
   }
 
   if (path === '/api/admin/init' && method === 'POST') {
+    requireInitKey(env, request);
     const body = await readJson(request);
     const code = validTeamCode(body.teamCode);
     const pw = validPassword(body.adminPassword);

@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.20.1';
+const APP_VERSION = 'v1.21.0';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
@@ -112,6 +112,121 @@ const MODEL_GRID_AXES = {
   'PR-12-M4': { nums: ['21', '22', '23', '24', '25', '26', '27'], letters: ['A', 'B', 'C', 'D'] },
   'PR-12-M5': { nums: ['28', '29', '30', '31', '32', '33', '34'], letters: ['A', 'B'] }
 };
+
+// v1.21.0：项目/模型配置化。models/projects.json 是唯一配置来源，这里内置一份兜底，离线/加载失败时照常可用。
+const BUILTIN_PROJECTS = {
+  'PR-12': {
+    name: 'PR-12 管廊', use3d: true,
+    areas: ['PR-12-M1', 'PR-12-M2', 'PR-12-M3', 'PR-12-M4', 'PR-12-M5'],
+    defaultArea: 'PR-12-M2',
+    areaPresets: ['PR-12-M1', 'PR-12-M2', 'PR-12-M3', 'PR-12-M4', 'PR-12-M5'],
+    gridLayouts: MODEL_GRID_LAYOUTS,
+    gridAxes: MODEL_GRID_AXES
+  },
+  'PR-09': {
+    name: 'PR-09 管线', use3d: false,
+    areas: [], defaultArea: '', areaPresets: ['PR-09'],
+    gridLayouts: {}, gridAxes: {}
+  }
+};
+let PROJECTS_CFG = JSON.parse(JSON.stringify(BUILTIN_PROJECTS));
+function normalizeProjectsCfg(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const src = raw.projects && typeof raw.projects === 'object' ? raw.projects : null;
+  if (!src) return null;
+  const out = {};
+  for (const [key, val] of Object.entries(src)) {
+    if (!val || typeof val !== 'object') continue;
+    const k = String(key).trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9_-]{1,19}$/.test(k)) continue;
+    out[k] = {
+      name: String(val.name || k),
+      use3d: val.use3d !== false,
+      areas: Array.isArray(val.areas) ? val.areas.map(x => String(x || '').trim()).filter(Boolean) : [],
+      defaultArea: String(val.defaultArea || '').trim(),
+      areaPresets: Array.isArray(val.areaPresets) ? val.areaPresets.map(x => String(x || '').trim()).filter(Boolean) : [],
+      gridLayouts: (val.gridLayouts && typeof val.gridLayouts === 'object' && !Array.isArray(val.gridLayouts)) ? val.gridLayouts : {},
+      gridAxes: (val.gridAxes && typeof val.gridAxes === 'object' && !Array.isArray(val.gridAxes)) ? val.gridAxes : {}
+    };
+  }
+  if (!out['PR-12']) out['PR-12'] = JSON.parse(JSON.stringify(BUILTIN_PROJECTS['PR-12']));
+  return out;
+}
+async function loadProjectsConfig() {
+  try {
+    const res = await fetch('./models/projects.json?v=' + APP_VERSION, { cache: 'no-store' });
+    if (!res || !res.ok) return false;
+    const data = await res.json();
+    const cfg = normalizeProjectsCfg(data);
+    if (!cfg) return false;
+    PROJECTS_CFG = cfg;
+    const key = projectKeyOf(db.settings);
+    db.settings.projectKey = key;
+    const p = projectCfg(key);
+    const allowed = (p.areas || []);
+    let cur = String(db.settings.currentArea || '').trim();
+    if (allowed.length && !allowed.includes(cur)) {
+      cur = projectDefaultAreaFor(key);
+      db.settings.currentArea = cur;
+      saveDb();
+    }
+    applyProjectUi();
+    syncSettingsUI();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+function projectCfg(key) {
+  const k = String(key || 'PR-12').trim().toUpperCase();
+  return PROJECTS_CFG[k] || PROJECTS_CFG['PR-12'] || BUILTIN_PROJECTS['PR-12'];
+}
+function projectKeyOf(settings) {
+  const k = String((settings && settings.projectKey) || 'PR-12').trim().toUpperCase();
+  return PROJECTS_CFG[k] ? k : 'PR-12';
+}
+function projectAreaList(key) {
+  const p = projectCfg(key);
+  return Array.isArray(p.areas) ? p.areas.slice() : [];
+}
+function projectDefaultAreaFor(key) {
+  const p = projectCfg(key);
+  const areas = Array.isArray(p.areas) ? p.areas : [];
+  if (p.defaultArea && (!areas.length || areas.includes(p.defaultArea))) return p.defaultArea;
+  return areas[0] || '';
+}
+function projectSupports3d(key) {
+  const p = projectCfg(key);
+  return p.use3d !== false && Array.isArray(p.areas) && p.areas.length > 0;
+}
+function projectAreaPresetsFor(key) {
+  const p = projectCfg(key);
+  const presets = (Array.isArray(p.areaPresets) && p.areaPresets.length) ? p.areaPresets : (p.areas || []);
+  return presets.length ? presets.slice() : ['PR-12-M1', 'PR-12-M2', 'PR-12-M3', 'PR-12-M4', 'PR-12-M5'];
+}
+function projectGridLayouts(key) { return projectCfg(key).gridLayouts || {}; }
+function projectGridAxes(key) { return projectCfg(key).gridAxes || {}; }
+function currentProjectKey() { return projectKeyOf(typeof db !== 'undefined' && db ? db.settings : null); }
+function applyProjectUi() {
+  const key = currentProjectKey();
+  const has3d = projectSupports3d(key);
+  const tab = document.querySelector('.tab[data-view="model"]');
+  if (tab) { tab.hidden = !has3d; if (!has3d) tab.classList.remove('active'); }
+  const openBtn = document.querySelector('#openModelBtn');
+  if (openBtn) openBtn.hidden = !has3d;
+  const card = openBtn ? openBtn.closest('.card') : null;
+  if (card) card.hidden = !has3d;
+  if (!has3d && state && state.view === 'model') {
+    try { closeModelView(); } catch (e) {}
+    try { showView('today'); } catch (e) {}
+  }
+  try { renderModelTabbar(); } catch (e) {}
+}
+function renderModelTabbar() {
+  // 工人端「今日 / 选件 / 更多」中的 选件 是否显示由 applyProjectUi 控制。
+  const tab = document.querySelector('.tab[data-view="model"]');
+  if (tab) tab.hidden = !projectSupports3d(currentProjectKey());
+}
 const RECOMMENDED_SETTINGS_REV = 'v1.14';
 const TASK_STATUS_OPTIONS = [
   { value: 'done', label: '完成' },
@@ -227,14 +342,22 @@ function normalizeTaskPresets(raw) {
 }
 
 function modelAreaKeyFromText(text) {
-  const m = String(text || '').trim().toUpperCase().match(/PR-12-M\d/);
-  return m ? m[0] : String(text || '').trim().toUpperCase();
+  const up = String(text || '').trim().toUpperCase();
+  const axes = projectGridAxes(currentProjectKey());
+  const layouts = projectGridLayouts(currentProjectKey());
+  const keys = [...new Set([...projectAreaList(currentProjectKey()), ...Object.keys(axes), ...Object.keys(layouts)])];
+  const hit = keys.find(k => up === k.toUpperCase() || up.includes(k.toUpperCase()));
+  if (hit) return hit;
+  const m = up.match(/PR-\d+-M\d+/);
+  return m ? m[0] : up;
 }
 
 function axisDefaultsForArea(areaText) {
-  const def = MODEL_GRID_AXES[modelAreaKeyFromText(areaText)];
+  const def = projectGridAxes(currentProjectKey())[modelAreaKeyFromText(areaText)];
   if (!def) return [];
-  return [...def.nums.map(n => n + '轴'), ...def.letters.map(l => l + '轴')];
+  const nums = Array.isArray(def.nums) ? def.nums : [];
+  const lets = Array.isArray(def.letters) ? def.letters : [];
+  return [...nums.map(n => n + '轴'), ...lets.map(l => l + '轴')];
 }
 
 function normalizeTaskCatalog(list) {
@@ -301,11 +424,12 @@ function normalizeSettings(raw) {
       }
     }
     const rawPresets = rawObj.taskPresets && typeof rawObj.taskPresets === 'object' ? rawObj.taskPresets : null;
+    const areaDefaults = projectAreaPresetsFor(s.projectKey);
     if (rawPresets) {
       const emptyAll = ['area', 'axis', 'desc'].every(k => !cleanList(rawPresets[k]).length);
-      if (emptyAll) s.taskPresets = { area: [...DEFAULT_TASK_PRESETS.area], axis: [], desc: [...DEFAULT_TASK_PRESETS.desc] };
+      if (emptyAll) s.taskPresets = { area: [...areaDefaults], axis: [], desc: [...DEFAULT_TASK_PRESETS.desc] };
     } else {
-      s.taskPresets = { area: [...DEFAULT_TASK_PRESETS.area], axis: [], desc: [...DEFAULT_TASK_PRESETS.desc] };
+      s.taskPresets = { area: [...areaDefaults], axis: [], desc: [...DEFAULT_TASK_PRESETS.desc] };
     }
     s.presetRev = RECOMMENDED_SETTINGS_REV;
   }
@@ -319,7 +443,12 @@ function normalizeSettings(raw) {
   s.taskCatalog = normalizeTaskCatalog(s.taskCatalog);
   s.workerNames = normalizeWorkers(s.workerNames);
   s.taskPresets = normalizeTaskPresets(s.taskPresets);
-  s.currentArea = String(s.currentArea || DEFAULT_MODEL_AREA).trim() || DEFAULT_MODEL_AREA;
+  const pk = String(s.projectKey || 'PR-12').trim().toUpperCase();
+  s.projectKey = PROJECTS_CFG[pk] ? pk : 'PR-12';
+  const pAreas = projectAreaList(s.projectKey);
+  const curRaw = String(rawObj.currentArea !== undefined ? rawObj.currentArea : s.currentArea || '').trim();
+  if (pAreas.length) s.currentArea = pAreas.includes(curRaw) ? curRaw : projectDefaultAreaFor(s.projectKey);
+  else s.currentArea = curRaw || projectDefaultAreaFor(s.projectKey);
   s.theme = s.theme === 'dark' ? 'dark' : 'light';
   s.largeFont = !!s.largeFont;
   s.presetRev = String(s.presetRev || RECOMMENDED_SETTINGS_REV);
@@ -331,14 +460,15 @@ function emptyDb() {
     version: DB_VERSION,
     settings: {
       team: '606',
+      projectKey: 'PR-12',
       template: DEFAULT_TEMPLATE,
       units: [...DEFAULT_UNITS],
       machineCatalog: DEFAULT_MACHINE_CATALOG.map(m => ({ ...m })),
       taskCatalog: DEFAULT_TASK_CATALOG.map(t => ({ ...t })),
       workerNames: [...DEFAULT_WORKERS],
-      taskPresets: { area: [...DEFAULT_TASK_PRESETS.area], axis: [...DEFAULT_TASK_PRESETS.axis], desc: [...DEFAULT_TASK_PRESETS.desc] },
+      taskPresets: { area: projectAreaPresetsFor('PR-12'), axis: [...DEFAULT_TASK_PRESETS.axis], desc: [...DEFAULT_TASK_PRESETS.desc] },
       presetRev: RECOMMENDED_SETTINGS_REV,
-      currentArea: DEFAULT_MODEL_AREA,
+      currentArea: 'PR-12-M2',
       theme: 'light',
       largeFont: false
     },
@@ -391,6 +521,9 @@ function migrateDb(d) {
     const labor = (rec.labor && typeof rec.labor === 'object' && rec.labor.main)
       ? normalizeLabor(rec.labor)
       : legacyLaborFromManpower(rec.manpower || {});
+    const works = (Array.isArray(rec.works) ? rec.works : []).map(migrateWork);
+    const workAreas = [...new Set(works.map(w => String(w.areaId || '').trim()).filter(Boolean))];
+    const legacyPartArea = (workAreas.length === 1 ? workAreas[0] : '') || String(settings.currentArea || '').trim() || DEFAULT_MODEL_AREA;
     const out = {
       ...rec,
       plan: typeof rec.plan === 'string' ? rec.plan : '',
@@ -400,8 +533,8 @@ function migrateDb(d) {
       machinery: migrateMachinery(rec),
       tasks: (Array.isArray(rec.tasks) ? rec.tasks : []).map(normalizeTask),
       areaStatus: Object.assign({}, rec.areaStatus && typeof rec.areaStatus === 'object' ? rec.areaStatus : {}),
-      works: (Array.isArray(rec.works) ? rec.works : []).map(migrateWork),
-      parts: normalizeParts(rec.parts),
+      works,
+      parts: normalizeParts(rec.parts, legacyPartArea),
       ignored: normalizeIgnored(rec.ignored),
       manualIssues: normalizeManualIssues(rec.manualIssues)
     };
@@ -1567,7 +1700,7 @@ function taskFieldPresetList(field, current, area) {
   if (field === 'axis') for (const v of axisDefaultsForArea(area)) add(v);
   for (const v of preset) add(v);
   for (const v of recent) add(v);
-  if (field === 'area') for (const k of Object.keys(MODEL_GRID_AXES)) add(k);
+  if (field === 'area') for (const k of projectAreaPresetsFor(currentProjectKey())) add(k);
   return out;
 }
 
@@ -2112,7 +2245,7 @@ function formToRecord() {
 
 function generateFromForm() {
   if (!state.form) return;
-  if (!db.areas.length) {
+  if (!db.areas.length && projectSupports3d(currentProjectKey())) {
     toast('还没有图纸清单，请先到「数据」页导入图纸 PDF');
     showView('data');
     return;
@@ -2835,7 +2968,7 @@ function restoreRecommendedSettings() {
   if (!confirm('按 M1–M5 模型图纸恢复推荐预制（设备模板、任务类型库、字段预设、单位列表）？\n不会修改队伍名称、日报模板、人员名单和已保存的日报。')) return;
   db.settings.machineCatalog = DEFAULT_MACHINE_CATALOG.map(m => ({ ...m }));
   db.settings.taskCatalog = DEFAULT_TASK_CATALOG.map(t => ({ ...t }));
-  db.settings.taskPresets = { area: [...DEFAULT_TASK_PRESETS.area], axis: [...DEFAULT_TASK_PRESETS.axis], desc: [...DEFAULT_TASK_PRESETS.desc] };
+  db.settings.taskPresets = { area: projectAreaPresetsFor(currentProjectKey()), axis: [...DEFAULT_TASK_PRESETS.axis], desc: [...DEFAULT_TASK_PRESETS.desc] };
   db.settings.units = [...DEFAULT_UNITS];
   db.settings.presetRev = RECOMMENDED_SETTINGS_REV;
   saveDb();
@@ -2887,9 +3020,15 @@ function collectTaskPresetsFromEditor() {
 function syncSettingsUI() {
   const teamInput = $('#settingsTeam');
   const tplInput = $('#settingsTemplate');
+  const projSel = $('#projectSelect');
   const verEl = $('#appVersionText');
   if (verEl) verEl.textContent = APP_VERSION;
   if (teamInput) teamInput.value = db.settings.team || '';
+  if (projSel) {
+    const pk = currentProjectKey();
+    projSel.innerHTML = Object.keys(PROJECTS_CFG).map(k => `<option value="${esc(k)}" ${k === pk ? 'selected' : ''}>${esc(projectCfg(k).name || k)}</option>`).join('');
+    projSel.value = pk;
+  }
   if (tplInput) tplInput.value = db.settings.template || DEFAULT_TEMPLATE;
   renderMachineEditor($('#machineSettingsRows'), machineCatalog());
   const units = $('#settingsUnits');
@@ -2901,6 +3040,7 @@ function syncSettingsUI() {
   renderModelSettingsPanel();
   updateHeaderTitle();
   updateAreaBadge();
+  applyProjectUi();
 }
 
 function taskTypeEditorRowHTML(t) {
@@ -2957,13 +3097,23 @@ function saveAllSettings(opts = {}) {
   const teamEl = $('#settingsTeam');
   if (!teamEl) return false;
   const oldTeam = db.settings.team || '';
+  const oldProject = currentProjectKey();
   const team = String(teamEl.value || '').trim() || '606';
+  const projSel = $('#projectSelect');
+  const newProject = (projSel && PROJECTS_CFG[String(projSel.value || '').trim().toUpperCase()]) ? String(projSel.value).trim().toUpperCase() : oldProject;
   const template = String(($('#settingsTemplate') || {}).value || '').trim() || DEFAULT_TEMPLATE;
   const mcat = readMachineEditor($('#machineSettingsRows'));
   const unitsRaw = String(($('#settingsUnits') || {}).value || '');
   const units = [...new Set(unitsRaw.split(/[，,、\s]+/).map(x => x.trim()).filter(Boolean))];
   const tc = collectTaskCatalogFromEditor();
   db.settings.team = team;
+  db.settings.projectKey = newProject;
+  if (newProject !== oldProject) {
+    db.settings.currentArea = projectDefaultAreaFor(newProject);
+    db.settings.taskPresets = Object.assign({}, db.settings.taskPresets, { area: projectAreaPresetsFor(newProject) });
+    applyProjectUi();
+    try { resetModelViewer(); } catch (e) {}
+  }
   db.settings.template = template;
   db.settings.machineCatalog = mcat.length ? normalizeMachineCatalog(mcat) : DEFAULT_MACHINE_CATALOG.map(m => ({ ...m }));
   db.settings.units = units.length ? units : [...DEFAULT_UNITS];
@@ -3210,7 +3360,10 @@ async function applyAppUpdate() {
 
 function showView(view, sub) {
   if (state.view === 'more' && state.moreTab === 'settings' && state.settingsDirty) flushSettingsAutoSave();
-  if (view === 'model') { openModelView(); return; }
+  if (view === 'model') {
+    if (!projectSupports3d(currentProjectKey())) { toast('当前项目未配置 3D 模型'); return; }
+    openModelView(); return;
+  }
   if (view === 'labor' || view === 'machine' || view === 'works') {
     state.wizardStep = view === 'labor' ? 1 : view === 'machine' ? 2 : 3;
     showView('today');
@@ -3809,12 +3962,13 @@ function modelFileUrl(areaId, file, version) {
   return `./models/${encodeURIComponent(areaId)}/${String(file).replace(/^\.\//, '')}?v=${encodeURIComponent(version)}`;
 }
 
-function normalizePart(p) {
+function normalizePart(p, defaultAreaId = '') {
   if (!p || typeof p !== 'object') return null;
   const id = String(p.id || '').trim();
   if (!id) return null;
   const out = {
     id,
+    areaId: String(p.areaId || defaultAreaId || '').trim(),
     mark: String(p.mark || '').trim(),
     kind: String(p.kind || 'part').trim(),
     spec: String(p.spec || '').trim(),
@@ -3831,14 +3985,16 @@ function normalizePart(p) {
   return out;
 }
 
-function normalizeParts(list) {
+function normalizeParts(list, defaultAreaId = '') {
   if (!Array.isArray(list)) return [];
   const seen = new Set();
   const out = [];
   for (const raw of list) {
-    const p = normalizePart(raw);
-    if (!p || seen.has(p.id)) continue;
-    seen.add(p.id);
+    const p = normalizePart(raw, defaultAreaId);
+    if (!p) continue;
+    const key = p.areaId + '\u0000' + p.id;
+    if (seen.has(key)) continue;
+    seen.add(key);
     out.push(p);
   }
   return out;
@@ -3856,15 +4012,17 @@ function partKindLabel(kind) {
 
 /* ---------- 已装台账 / 与旧记录的兼容 ---------- */
 
-function computeInstalledParts(excludeRecordId) {
+function computeInstalledParts(excludeRecordId, areaId = '') {
   const explicit = new Map();
   const oldCounts = new Map();
+  const wantArea = String(areaId || '').trim();
   for (const rec of cloudSourceRecords(excludeRecordId)) {
     const skipRec = false;
     const parts = Array.isArray(rec.parts) ? rec.parts : [];
     const coveredByMark = new Map();
     for (const p of parts) {
       if (!p || !p.id) continue;
+      if (wantArea && String(p.areaId || '') !== wantArea) continue;
       if (skipRec && !p.installed) continue;
       explicit.set(String(p.id), rec.date);
       if (p.kind !== 'bolt' && p.mark) {
@@ -3875,6 +4033,7 @@ function computeInstalledParts(excludeRecordId) {
     if (skipRec) continue;
     const fromWorks = new Map();
     for (const w of rec.works || []) {
+      if (wantArea && String(w.areaId || '') !== wantArea) continue;
       for (const c of w.codes || []) fromWorks.set(c, (fromWorks.get(c) || 0) + 1);
     }
     for (const [mark, count] of fromWorks) {
@@ -3918,7 +4077,11 @@ function greenSetForModel(model, installed) {
 /* ---------- 区域 / 编号联动 ---------- */
 
 function modelAreaId() {
-  return String((db.settings && db.settings.currentArea) || DEFAULT_MODEL_AREA).trim() || DEFAULT_MODEL_AREA;
+  const pk = currentProjectKey();
+  const areas = projectAreaList(pk);
+  const cur = String((db.settings && db.settings.currentArea) || '').trim();
+  if (areas.length) return areas.includes(cur) ? cur : projectDefaultAreaFor(pk);
+  return cur || projectDefaultAreaFor(pk);
 }
 
 function modelArea() {
@@ -3998,11 +4161,13 @@ function restoreSelectionSnapshot(snap) {
 function addPartEntry(part, viaId, extra) {
   if (!state.form || !part) return false;
   const id = String(part.id);
-  if ((state.form.parts || []).some(p => String(p.id) === id)) return false;
+  const entryArea = String(part.areaId || (mv && mv.areaId) || modelAreaId() || '').trim();
+  if ((state.form.parts || []).some(p => String(p.id) === id && String(p.areaId || entryArea) === entryArea)) return false;
   const mp = (mv && mv.partsById) ? mv.partsById.get(id) : null;
   const src = (part && (part.axis || part.elevation !== undefined || part.orientText)) ? part : (mp || part);
   const entry = {
     id,
+    areaId: entryArea,
     mark: part.mark || '',
     kind: part.kind || 'part',
     spec: part.spec || '',
@@ -4128,10 +4293,12 @@ function renderTodayModelPanel() {
   updateDayFoldSummaries();
 }
 
-function removePartsFromForm(idSet) {
+function removePartsFromForm(idSet, areaId = '') {
   if (!state.form) return;
-  const removed = (state.form.parts || []).filter(p => idSet.has(String(p.id)));
-  state.form.parts = (state.form.parts || []).filter(p => !idSet.has(String(p.id)));
+  const a = String(areaId || '');
+  const inArea = p => (!a || !p || !p.areaId || String(p.areaId) === a);
+  const removed = (state.form.parts || []).filter(p => idSet.has(String(p.id)) && inArea(p));
+  state.form.parts = (state.form.parts || []).filter(p => !(idSet.has(String(p.id)) && inArea(p)));
   for (const p of removed) removeCodeForPart(p);
   state.form.ignored = (state.form.ignored || []).filter(id => !idSet.has(String(id)));
   state.lastOp = null;
@@ -4142,17 +4309,19 @@ function removePartsFromForm(idSet) {
 function removeTodayPartByTap(part) {
   if (!state.form || !part) return false;
   const id = String(part.id);
+  const curArea = String(part.areaId || (mv && mv.areaId) || modelAreaId() || '');
+  const inArea = p => { const a = String((p && p.areaId) || ''); return !a || a === curArea; };
   const parts = state.form.parts || [];
-  if (!parts.some(p => String(p.id) === id)) return false;
+  if (!parts.some(p => String(p.id) === id && inArea(p))) return false;
   const snapshot = takeSelectionSnapshot();
-  // 主件移出时，连带移除通过它加入的配套连接件/螺栓
+  // 主件移出时，连带移除通过它加入的配套连接件/螺栓（只处理当前工段）
   const removeIds = new Set([id]);
   for (const p of parts) {
-    if (String(p.id) === id) continue;
+    if (String(p.id) === id || !inArea(p)) continue;
     if (String(p.via || '') === id || String(p.mainId || '') === id) removeIds.add(String(p.id));
   }
-  const removed = parts.filter(p => removeIds.has(String(p.id)));
-  state.form.parts = parts.filter(p => !removeIds.has(String(p.id)));
+  const removed = parts.filter(p => removeIds.has(String(p.id)) && inArea(p));
+  state.form.parts = parts.filter(p => !(removeIds.has(String(p.id)) && inArea(p)));
   for (const p of removed) removeCodeForPart(p);
   state.form.ignored = (state.form.ignored || []).filter(x => !removeIds.has(String(x)));
   const label = part.mark || part.spec || '主件';
@@ -4168,12 +4337,17 @@ function removeTodayPartByTap(part) {
 
 function undoTodayPart(partId) {
   if (!state.form) return;
-  const part = (state.form.parts || []).find(p => String(p.id) === String(partId));
+  const curArea = modelAreaId();
+  const all = state.form.parts || [];
+  const sameArea = p => { const a = String((p && p.areaId) || ''); return !a || a === curArea; };
+  const part = all.find(p => String(p.id) === String(partId) && sameArea(p)) || all.find(p => String(p.id) === String(partId));
   if (!part) return;
+  const partArea = String(part.areaId || '');
+  const inPartArea = p => { const a = String((p && p.areaId) || ''); return !partArea || !a || a === partArea; };
   const isMain = String(part.via || part.id) === String(part.id);
   const set = new Set([String(partId)]);
   if (isMain) {
-    const linked = (state.form.parts || []).filter(p => String(p.via) === String(part.id) && String(p.id) !== String(part.id));
+    const linked = (state.form.parts || []).filter(p => inPartArea(p) && String(p.via) === String(part.id) && String(p.id) !== String(part.id));
     if (linked.length) {
       const join = confirm(`撤销主件「${part.mark || part.spec || partKindLabel(part.kind)}」时，要把它配套加入的 ${linked.length} 件连接件/螺栓一起撤销吗？\n确定＝一起撤销；取消＝只撤销主件。`);
       if (join) for (const p of linked) set.add(String(p.id));
@@ -4183,7 +4357,7 @@ function undoTodayPart(partId) {
   } else if (!confirm(`确定撤销这行模型选件（${part.mark || part.spec || partKindLabel(part.kind)}）？`)) {
     return;
   }
-  removePartsFromForm(set);
+  removePartsFromForm(set, partArea);
   toast('已撤销');
 }
 
@@ -5457,7 +5631,8 @@ function renderModelTodayRow() {
   const box = $('#modelTodayChips');
   if (!box) return;
   if (mv.review) { box.innerHTML = ''; return; }
-  const parts = (state.form && state.form.parts) || [];
+  const curArea = String((mv && mv.areaId) || modelAreaId() || ''); 
+  const parts = ((state.form && state.form.parts) || []).filter(p => { const a = String((p && p.areaId) || ''); return !a || a === curArea; });
   const mains = parts.filter(p => String(p.via || p.id) === String(p.id));
   if (!mains.length) { box.innerHTML = '<span class="mt-empty">暂无，点选主件加入今日</span>'; return; }
   box.innerHTML = mains.map(m => {
@@ -5483,11 +5658,13 @@ function syncModelSelectionState() {
     return;
   }
   if (!state.form) return;
-  const formParts = state.form.parts || [];
+  const curArea = String((mv && mv.areaId) || modelAreaId() || ''); 
+  // v1.21.0：选件按工段隔离——只把当前工段的选件算进本模型的今日/已装/漏检
+  const formParts = (state.form.parts || []).filter(p => { const a = String((p && p.areaId) || ''); return !a || a === curArea; });
   // v1.10：今日「标已装」的件带 installed 标记，计入已装而非今日已选
   mv.todayIds = new Set(formParts.filter(p => !p.installed).map(p => String(p.id)));
   if (mv.parts.length) {
-    const installed = computeInstalledParts(state.editingId);
+    const installed = computeInstalledParts(state.editingId, curArea);
     mv.green = greenSetForModel({ parts: mv.parts }, installed);
     for (const p of formParts) {
       if (p && p.installed && mv.partsById.has(String(p.id))) mv.green.set(String(p.id), state.form.date || isoDate());
@@ -5520,7 +5697,10 @@ async function loadModelForView() {
     if (prompt) prompt.hidden = true;
     const idx = await fetchModelIndex(false);
     let areas = idx.areas || [];
+    const allowed = projectAreaList(currentProjectKey());
+    if (allowed.length) areas = areas.filter(a => allowed.includes(String(a.id)));
     const want = modelAreaId();
+    if (!want) throw new Error('当前项目未配置工段');
     let info = areas.find(a => String(a.id) === want) || areas[0] || { id: want, name: want, version: '' };
     const areaId = String(info.id || want);
     await syncAreaFromBom(areaId, info.name);
@@ -5611,7 +5791,7 @@ function modelGridData(parts, areaId) {
     }
   }
   const areaKey = String(areaId || (typeof mv !== 'undefined' && mv ? mv.areaId : '') || '').trim();
-  const layout = MODEL_GRID_LAYOUTS[areaKey];
+  const layout = projectGridLayouts(currentProjectKey())[areaKey];
   let nums, lets;
   if (layout && layout.nums.length && layout.lets.length) {
     nums = layout.nums.map(([label, pos]) => ({ label: String(label), pos: Number(pos) }))
@@ -5813,6 +5993,10 @@ async function loadModelFromCacheAndRender(areaId, version, manifest) {
 async function openModelView() {
   const sec = $('#viewModel');
   if (!sec) return;
+  if (!projectSupports3d(currentProjectKey())) {
+    toast('当前项目未配置 3D 模型，请直接在 工程量 / 工序任务 里填写');
+    return;
+  }
   state.view = 'model';
   $$('.tab').forEach(btn => btn.classList.toggle('active', btn.dataset.view === 'model'));
   const moreBtn = $('#moreBtn'); if (moreBtn) moreBtn.classList.remove('active');
@@ -5848,6 +6032,8 @@ function closeModelView() {
   mv.leak = null;
   const leakPanel = $('#leakPanel');
   if (leakPanel) leakPanel.hidden = true;
+  const leakPage = leakPanel ? leakPanel.closest('.model-page') : null;
+  if (leakPage) leakPage.classList.remove('leak-open');
   hideModelDialog();
   hideModelToast();
   closePartDetail();
@@ -5858,7 +6044,10 @@ function closeModelView() {
 
 function addModelMainWithCheck(mainPart) {
   if (!state.form || !mainPart) return;
-  const todayIds = new Set((state.form.parts || []).map(p => String(p.id)));
+  const curArea = String((mv && mv.areaId) || modelAreaId() || '');
+  const todayIds = new Set((state.form.parts || [])
+    .filter(p => { const a = String((p && p.areaId) || ''); return !a || a === curArea; })
+    .map(p => String(p.id)));
   if (todayIds.has(String(mainPart.id))) return;
   const snapshot = takeSelectionSnapshot();
   addPartEntry({
@@ -5968,12 +6157,14 @@ function undoModelToast() {
 
 function undoInstalledPart(partId) {
   const id = String(partId);
+  const uArea = modelAreaId();
   // v1.10：今天「标已装」的件还在今日表单里（可能尚未生成记录），直接从今日移出
-  const formPart = state.form ? (state.form.parts || []).find(p => String(p.id) === id && p.installed) : null;
+  const uInArea = p => { const a = String((p && p.areaId) || ''); return !a || a === uArea; };
+  const formPart = state.form ? ((state.form.parts || []).find(p => String(p.id) === id && p.installed && uInArea(p)) || (state.form.parts || []).find(p => String(p.id) === id && p.installed)) : null;
   if (formPart) {
     if (!confirm(`撤销已装：${formPart.mark || formPart.spec || partKindLabel(formPart.kind)}？
 会从今天的选件中移出这一件，并去掉对应工作量。`)) return false;
-    removePartsFromForm(new Set([id]));
+    removePartsFromForm(new Set([id]), formPart.areaId || '');
     syncModelSelectionState();
     if (mv.selectedId && String(mv.selectedId) === id) updateModelCard();
     toast('已撤销已装');
@@ -5981,7 +6172,8 @@ function undoInstalledPart(partId) {
   }
   for (const rec of db.records || []) {
     if (!Array.isArray(rec.parts)) continue;
-    const idx = rec.parts.findIndex(p => String(p.id) === id);
+    let idx = rec.parts.findIndex(p => String(p.id) === id && (!p.areaId || String(p.areaId) === uArea));
+    if (idx < 0) idx = rec.parts.findIndex(p => String(p.id) === id);
     if (idx < 0) continue;
     const part = rec.parts[idx];
     const label = `${rec.date} 的 ${part.mark || part.spec || partKindLabel(part.kind)}`;
@@ -6011,7 +6203,9 @@ function undoInstalledPart(partId) {
 function computeModelLeakItems() {
   const form = state.form;
   if (!form) return [];
-  const todayIds = new Set((form.parts || []).filter(p => p && p.id && !p.installed).map(p => String(p.id)));
+  const curArea = String((mv && mv.areaId) || modelAreaId() || '');
+  const curParts = (form.parts || []).filter(p => { const a = String((p && p.areaId) || ''); return !a || a === curArea; });
+  const todayIds = new Set(curParts.filter(p => p && p.id && !p.installed).map(p => String(p.id)));
   const green = mv.green || new Map();
   const ignored = new Set((form.ignored || []).map(String));
   const seenMain = new Set();
@@ -6024,7 +6218,7 @@ function computeModelLeakItems() {
     seenMain.add(id);
     activeMains.push(m);
   };
-  for (const ent of (form.parts || [])) addMain(mv.partsById.get(String(ent.id)));
+  for (const ent of curParts) addMain(mv.partsById.get(String(ent.id)));
   for (const id of green.keys()) addMain(mv.partsById.get(String(id)));
   const groups = new Map();
   const seenConn = new Set();
@@ -6088,7 +6282,10 @@ function openModelLeakPanel() {
   const items = computeModelLeakItems();
   if (!items.length) {
     const active = new Set();
+    const aArea = String((mv && mv.areaId) || modelAreaId() || '');
     for (const e of (state.form.parts || [])) {
+      const ea = String((e && e.areaId) || '');
+      if (ea && ea !== aArea) continue;
       const p = mv.partsById.get(String(e.id));
       if (p && p.selectable) active.add(String(p.id));
     }
@@ -6111,6 +6308,8 @@ function closeModelLeakPanel() {
   mv.leak = null;
   const panel = $('#leakPanel');
   if (panel) panel.hidden = true;
+  const pageEl = panel ? panel.closest('.model-page') : null;
+  if (pageEl) pageEl.classList.remove('leak-open');
   stopModelFlash();
   updateModelCard();
 }
@@ -6129,17 +6328,23 @@ function renderLeakPanel() {
   const panel = $('#leakPanel');
   const list = $('#leakList');
   if (!panel || !list) return;
-  if (!mv.leak || !mv.leak.open) { panel.hidden = true; return; }
+  if (!mv.leak || !mv.leak.open) {
+    panel.hidden = true;
+    const page0 = panel.closest('.model-page'); if (page0) page0.classList.remove('leak-open');
+    return;
+  }
   const lk = mv.leak;
   panel.hidden = false;
   panel.classList.toggle('collapsed', !!lk.collapsed);
+  const pageEl = panel.closest('.model-page');
+  if (pageEl) pageEl.classList.toggle('leak-open', !lk.collapsed);
   const toggle = $('#leakToggleBtn');
   if (toggle) toggle.textContent = lk.collapsed ? '展开' : '收起';
   const title = $('#leakTitle');
   const stats = leakStats(lk.items);
-  if (title) title.textContent = '待补小件（已装 / 今日主件）';
+  if (title) title.textContent = '待补小件';
   const count = $('#leakCount');
-  if (count) count.textContent = `共 ${stats.rows} 项 / ${fmtNum(stats.total)} 件`;
+  if (count) count.textContent = `${stats.rows} 项 / ${fmtNum(stats.total)} 件`;
   const all = $('#leakAll');
   if (all) {
     all.checked = lk.items.length > 0 && lk.checked.size === lk.items.length;
@@ -6154,13 +6359,13 @@ function renderLeakPanel() {
         <span class="li-text"><span class="li-label">${esc(leakItemLabel(it))}</span><span class="li-sub">${esc(owners)}</span></span>
       </label>`;
     }).join('');
-    const addBtn = $('#leakAddBtn');
-    if (addBtn) {
-      let selQty = 0;
-      for (const it of lk.items) if (lk.checked.has(it.key)) selQty += (Number(it.qty) || 1) * (it.ids.length || 1);
-      addBtn.disabled = lk.checked.size === 0;
-      addBtn.textContent = lk.checked.size ? `加入所选（${lk.checked.size} 项 / ${fmtNum(selQty)} 件）` : '加入所选';
-    }
+  }
+  const addBtn = $('#leakAddBtn');
+  if (addBtn) {
+    let selQty = 0;
+    for (const it of lk.items) if (lk.checked.has(it.key)) selQty += (Number(it.qty) || 1) * (it.ids.length || 1);
+    addBtn.disabled = lk.checked.size === 0;
+    addBtn.textContent = lk.checked.size ? `加入所选（${lk.checked.size} 项 / ${fmtNum(selQty)} 件）` : '加入所选';
   }
 }
 
@@ -6247,9 +6452,13 @@ function renderModelSettingsPanel() {
   if (info) info.textContent = `当前工段：${cur}`;
   if (sel) {
     const cached = readLsJson(MODEL_INDEX_CACHE_KEY, { areas: [] });
-    const areas = (cached && Array.isArray(cached.areas) && cached.areas.length) ? cached.areas : [{ id: cur, name: cur }];
+    const allowed = projectAreaList(currentProjectKey());
+    let areas = (cached && Array.isArray(cached.areas) && cached.areas.length) ? cached.areas.slice() : [];
+    if (allowed.length) areas = areas.filter(a => allowed.includes(String(a.id)));
+    if (allowed.length) for (const id of allowed) if (!areas.some(a => String(a.id) === id)) areas.push({ id, name: id });
+    if (!areas.length && cur) areas.push({ id: cur, name: cur });
     sel.innerHTML = areas.map(a => `<option value="${esc(a.id)}" ${String(a.id) === cur ? 'selected' : ''}>${esc(a.name || a.id)}</option>`).join('');
-    if (!areas.some(a => String(a.id) === cur)) {
+    if (!areas.some(a => String(a.id) === cur) && cur) {
       sel.insertAdjacentHTML('afterbegin', `<option value="${esc(cur)}" selected>${esc(cur)}</option>`);
     }
   }
@@ -6530,11 +6739,12 @@ function decorateSteppers(root) {
 function updateAreaBadge() {
   const el = $('#areaBadge');
   if (!el) return;
-  el.textContent = db.settings.currentArea || DEFAULT_MODEL_AREA;
+  const def = projectDefaultAreaFor(currentProjectKey());
+  el.textContent = modelAreaId() || def || db.settings.team || '日报';
 }
 
 function switchModelArea(id) {
-  const v = String(id || '').trim() || DEFAULT_MODEL_AREA;
+  const v = String(id || '').trim() || projectDefaultAreaFor(currentProjectKey()) || modelAreaId();
   db.settings.currentArea = v;
   saveDb();
   resetModelViewer();
@@ -6551,8 +6761,11 @@ function renderAreaSheet() {
   if (!list) return;
   const cur = modelAreaId();
   const cached = readLsJson(MODEL_INDEX_CACHE_KEY, { areas: [] });
+  const allowed = projectAreaList(currentProjectKey());
   let areas = (cached && Array.isArray(cached.areas)) ? cached.areas.slice() : [];
-  if (!areas.some(a => String(a.id) === cur)) areas.unshift({ id: cur, name: cur });
+  if (allowed.length) areas = areas.filter(a => allowed.includes(String(a.id)));
+  if (allowed.length) for (const id of allowed) if (!areas.some(a => String(a.id) === id)) areas.push({ id, name: id });
+  if (cur && !areas.some(a => String(a.id) === cur)) areas.unshift({ id: cur, name: cur });
   list.innerHTML = areas.map(a => {
     const id = String(a.id);
     const isCur = id === cur;
@@ -6722,14 +6935,18 @@ function updateModelSelectionBox() {
 function updateLeakButton() {
   const btn = $('#modelLeakBtn');
   const badge = $('#modelToolsBadge');
+  const curArea = String((mv && mv.areaId) || modelAreaId() || '');
   const mains = (state.form && state.form.parts || []).filter(e => {
+    const a = String((e && e.areaId) || '');
+    if (a && a !== curArea) return false;
     const p = mv.partsById.get(String(e.id));
     return p && p.selectable;
   }).length;
   const items = mains && mv.loaded ? computeModelLeakItems() : [];
   const stats = mains ? leakStats(items) : { total: 0 };
   if (btn) btn.textContent = !mains ? '自动补漏' : (stats.total ? `自动补漏 ${fmtNum(stats.total)}` : '已补齐');
-  if (badge) { badge.hidden = !stats.total; badge.textContent = stats.total > 99 ? '99+' : String(stats.total); }
+  // v1.21.0：工具按钮不再重复显示漏检数量（只保留「自动补漏」按钮上的计数）
+  if (badge) { badge.hidden = true; badge.textContent = ''; }
 }
 
 function connectorOwnersInstalled(connectorId, todayIds, green) {
@@ -8414,15 +8631,63 @@ function cloudNormalizeUrl(raw) {
   return s.replace(/\/+$/, '');
 }
 
+function normalizeSavedTeams(list) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of (Array.isArray(list) ? list : [])) {
+    if (!raw || typeof raw !== 'object') continue;
+    const url = cloudNormalizeUrl(raw.url);
+    const teamCode = String(raw.teamCode || '').trim();
+    if (!url || !teamCode) continue;
+    const k = url + '|' + teamCode;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ url, teamCode, teamName: String(raw.teamName || teamCode).slice(0, 80), lastSyncAt: String(raw.lastSyncAt || '') });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 function normalizeCloudCfg(c) {
   const o = c && typeof c === 'object' ? c : {};
   return {
     url: cloudNormalizeUrl(o.url),
     teamCode: String(o.teamCode || '').trim(),
     adminPassword: String(o.adminPassword || ''),
+    initKey: String(o.initKey || ''),
+    savedTeams: normalizeSavedTeams(o.savedTeams),
     cfgUpdatedAt: String(o.cfgUpdatedAt || ''),
     lastSyncAt: String(o.lastSyncAt || '')
   };
+}
+
+// v1.21.0: multi-team. Keep a list of recently used teams (admin only) so the
+// technical department can switch between teams; a worker phone binds one team.
+function cloudRememberTeam(url, teamCode, teamName) {
+  const c = cloudCfg();
+  const list = normalizeSavedTeams(c.savedTeams);
+  const k = url + '|' + teamCode;
+  const idx = list.findIndex(t => t.url + '|' + t.teamCode === k);
+  const item = { url, teamCode, teamName: teamName || (idx >= 0 ? list[idx].teamName : teamCode), lastSyncAt: idx >= 0 ? list[idx].lastSyncAt : '' };
+  if (idx >= 0) list[idx] = item; else list.unshift(item);
+  c.savedTeams = list.slice(0, 8);
+  saveCloudCfg(c);
+}
+
+function cloudWorkerTeamGuard(nextUrl, nextTeam) {
+  if (!IS_WORKER) return;
+  const cur = cloudCfg();
+  const hasLocal = (Array.isArray(db.records) && db.records.length > 0) || (Array.isArray(db.areas) && db.areas.some(a => a && a.items && a.items.length));
+  const bound = (cur.teamCode && cur.teamCode !== nextTeam && (hasLocal || (cur.url && cur.url !== nextUrl) || cur.url === nextUrl))
+    || (hasLocal && (cur.savedTeams || []).some(t => t.teamCode !== nextTeam && t.teamCode !== cur.teamCode));
+  if (bound) {
+    const names = (cur.teamCode && cur.teamCode !== nextTeam ? [cur.teamCode] : (cur.savedTeams || []).map(t => t.teamCode).filter(t => t !== nextTeam));
+    throw new Error('这台手机已加入团队「' + (names[0] || cur.teamCode || '') + '」，工人端一台手机只能绑定一个队，不能直接改团队码；换队请联系管理员或清除本站数据');
+  }
+  // 当本地已有数据且配置中列过多个队时，也禁止工人端自行切换（必须由管理员处理）
+  if (hasLocal && (cur.savedTeams || []).length > 1) {
+    throw new Error('这台手机已有本地数据，工人端不能自行切换团队，请联系管理员');
+  }
 }
 
 function cloudCfg() {
@@ -8635,6 +8900,7 @@ async function cloudApi(path, opts) {
   const c = opts.cfg || cloudCfg();
   if (!c.url) throw new Error('请先填写云端地址');
   const headers = { 'Accept': 'application/json' };
+  if (opts.headers && typeof opts.headers === 'object') Object.assign(headers, opts.headers);
   headers['X-Team-Code'] = encodeURIComponent(c.teamCode || '');
   if (opts.withAdmin) {
     if (!c.adminPassword) throw new Error('请先填写云端管理口令');
@@ -8732,25 +8998,38 @@ function cloudBuildConfigPayload() {
     schema: 1,
     appVersion: APP_VERSION,
     team: st.team,
+    projectKey: currentProjectKey(),
     template: st.template,
     units: st.units,
     machineCatalog: st.machineCatalog,
     taskCatalog: st.taskCatalog,
     workerNames: st.workerNames,
     taskPresets: st.taskPresets,
-    presetRev: st.presetRev
+    presetRev: st.presetRev,
+    areas: (db.areas || []).map(a => JSON.parse(JSON.stringify(a)))
   };
 }
 
 function cloudApplyConfig(config, updatedAt) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) return false;
-  const keys = ['team', 'template', 'units', 'machineCatalog', 'taskCatalog', 'workerNames', 'taskPresets', 'presetRev'];
+  const keys = ['team', 'projectKey', 'template', 'units', 'machineCatalog', 'taskCatalog', 'workerNames', 'taskPresets', 'presetRev'];
   const patch = {};
   for (const k of keys) if (config[k] !== undefined) patch[k] = config[k];
   const merged = Object.assign({}, db.settings, patch, {
     theme: db.settings.theme, largeFont: db.settings.largeFont, currentArea: db.settings.currentArea
   });
+  const oldProject = currentProjectKey();
   db.settings = normalizeSettings(merged);
+  const newProject = currentProjectKey();
+  if (newProject !== oldProject) {
+    db.settings.currentArea = projectDefaultAreaFor(newProject);
+    db.settings.taskPresets = Object.assign({}, db.settings.taskPresets, { area: projectAreaPresetsFor(newProject) });
+    try { resetModelViewer(); } catch (e) {}
+  }
+  if (config.areas !== undefined) {
+    const list = Array.isArray(config.areas) ? config.areas : [];
+    db.areas = list.filter(a => a && typeof a === 'object' && a.id).map(a => JSON.parse(JSON.stringify(a)));
+  }
   saveDb();
   if (state.form && !state.dirty) state.form.team = db.settings.team;
   syncSettingsUI();
@@ -8869,13 +9148,16 @@ async function cloudSaveWorkerFromForm() {
   if (!url) throw new Error('请填写云端地址');
   if (!team) throw new Error('请填写团队码');
   const old = cloudCfg();
+  cloudWorkerTeamGuard(url, team);
   const same = old.url === url && old.teamCode === team;
   const next = normalizeCloudCfg({
     url, teamCode: team, adminPassword: old.adminPassword,
+    initKey: old.initKey, savedTeams: same ? old.savedTeams : (old.savedTeams || []),
     cfgUpdatedAt: same ? old.cfgUpdatedAt : '', lastSyncAt: same ? old.lastSyncAt : ''
   });
   const chk = await cloudApi('/api/team/check', { method: 'POST', body: { teamCode: team }, cfg: next });
   saveCloudCfg(next);
+  cloudRememberTeam(url, team, chk.teamName || team);
   return chk;
 }
 
@@ -8888,12 +9170,16 @@ async function cloudSaveAdminFromForm() {
   if (!pass) throw new Error('请填写云端管理口令');
   const old = cloudCfg();
   const same = old.url === url && old.teamCode === team;
+  const initKeyEl = $('#cloudInitKey');
   const next = normalizeCloudCfg({
     url, teamCode: team, adminPassword: pass,
+    initKey: initKeyEl ? String(initKeyEl.value || '').trim() : old.initKey,
+    savedTeams: old.savedTeams,
     cfgUpdatedAt: same ? old.cfgUpdatedAt : '', lastSyncAt: same ? old.lastSyncAt : ''
   });
   const chk = await cloudApi('/api/admin/login', { method: 'POST', withAdmin: true, cfg: next });
   saveCloudCfg(next);
+  cloudRememberTeam(url, team, chk.teamName || team);
   return chk;
 }
 
@@ -8947,13 +9233,43 @@ function cloudWorkerJoinLink() {
   return u.href;
 }
 
+function renderCloudTeamHistory() {
+  const box = $('#cloudTeamHistory');
+  if (!box) return;
+  const c = cloudCfg();
+  const list = IS_WORKER ? [] : (c.savedTeams || []);
+  if (!list.length) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  const title = document.createElement('div');
+  title.className = 'hint';
+  title.textContent = '已保存的团队（点一下填入，再点「保存并连接」）：';
+  box.innerHTML = '';
+  box.appendChild(title);
+  const wrap = document.createElement('div');
+  wrap.className = 'cloud-team-list';
+  for (const t of list) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cloud-team-chip' + (t.url === c.url && t.teamCode === c.teamCode ? ' active' : '');
+    b.textContent = (t.teamName || t.teamCode) + ' · ' + t.teamCode;
+    b.setAttribute('data-team-url', t.url);
+    b.setAttribute('data-team-code', t.teamCode);
+    wrap.appendChild(b);
+  }
+  box.appendChild(wrap);
+}
+
 function openCloudSheet() {
   const c = cloudCfg();
   const u = $('#cloudUrl'); if (u) u.value = c.url;
   const t = $('#cloudTeam'); if (t) t.value = c.teamCode;
   const p = $('#cloudAdminPass'); if (p) p.value = c.adminPassword || '';
+  const ik = $('#cloudInitKey'); if (ik) ik.value = c.initKey || '';
+  const ikField = $('#cloudInitKeyField'); if (ikField) ikField.hidden = IS_WORKER;
   const passField = $('#cloudPassField'); if (passField) passField.hidden = IS_WORKER;
   const adminBox = $('#cloudAdminOps'); if (adminBox) adminBox.hidden = IS_WORKER;
+  renderCloudTeamHistory();
   const title = $('#cloudSheetTitle'); if (title) title.textContent = IS_WORKER ? '云端同步（工人端）' : '云端同步（管理端）';
   const hint = $('#cloudSheetHint');
   if (hint) hint.textContent = IS_WORKER
@@ -8984,6 +9300,8 @@ function cloudInitFromUrl() {
     url: cloud || old.url,
     teamCode: team || old.teamCode,
     adminPassword: old.adminPassword,
+    initKey: old.initKey,
+    savedTeams: old.savedTeams,
     cfgUpdatedAt: old.cfgUpdatedAt,
     lastSyncAt: old.lastSyncAt
   });
@@ -9297,7 +9615,9 @@ function bindCloudEvents() {
 
   const clearBtn = $('#cloudClearBtn');
   if (clearBtn) clearBtn.addEventListener('click', () => cloudRunButton(clearBtn, async () => {
-    saveCloudCfg(normalizeCloudCfg({}));
+    const keep = cloudCfg();
+    saveCloudCfg(normalizeCloudCfg({ initKey: keep.initKey, savedTeams: keep.savedTeams }));
+    renderCloudTeamHistory();
     cloudLastError = '';
     const u = $('#cloudUrl'); if (u) u.value = '';
     const t = $('#cloudTeam'); if (t) t.value = '';
@@ -9306,6 +9626,16 @@ function bindCloudEvents() {
     toast('已断开云端连接');
     updateCloudPill();
   }));
+
+  const teamHist = $('#cloudTeamHistory');
+  if (teamHist) teamHist.addEventListener('click', (e) => {
+    const b = (e.target && typeof e.target.closest === 'function') ? e.target.closest('button[data-team-code]') : null;
+    if (!b) return;
+    const u = $('#cloudUrl'); if (u) u.value = b.getAttribute('data-team-url') || '';
+    const t = $('#cloudTeam'); if (t) t.value = b.getAttribute('data-team-code') || '';
+    const p = $('#cloudAdminPass'); if (p) p.value = '';
+    cloudSetStatus('已填入团队「' + (b.getAttribute('data-team-code') || '') + '」，请输入该队的云端管理口令后点「保存并连接」', '');
+  });
 
   const reviewBtn = $('#cloudReviewBtn');
   if (reviewBtn) reviewBtn.addEventListener('click', () => cloudRunButton(reviewBtn, async () => {
@@ -9341,15 +9671,19 @@ function bindCloudEvents() {
     const url = cloudNormalizeUrl((($('#cloudUrl') || {}).value) || '');
     const team = String((($('#cloudTeam') || {}).value) || '').trim();
     const pass = String((($('#cloudAdminPass') || {}).value) || '');
+    const initKey = String((($('#cloudInitKey') || {}).value) || '').trim();
     if (!url) throw new Error('请填写云端地址');
     if (!team) throw new Error('请填写团队码');
     if (!pass) throw new Error('请填写云端管理口令');
-    const cfg = normalizeCloudCfg({ url, teamCode: team, adminPassword: pass });
+    const cfg = normalizeCloudCfg({ url, teamCode: team, adminPassword: pass, initKey, savedTeams: cloudCfg().savedTeams });
     const res = await cloudApi('/api/admin/init', {
       method: 'POST', withAdmin: true, cfg,
+      headers: { 'X-Team-Init-Key': encodeURIComponent(initKey) },
       body: { teamCode: team, adminPassword: pass, teamName: (db.settings.team || team) + '队' }
     });
     saveCloudCfg(cfg);
+    cloudRememberTeam(url, team, res.teamName || team);
+    renderCloudTeamHistory();
     cloudSetStatus('已创建云端队伍：' + (res.teamName || team), 'ok');
     toast('云端队伍创建成功');
   }));
@@ -9488,6 +9822,7 @@ function init() {
   updateNetBadge();
   loadToday(isoDate());
   showView('today');
+  try { loadProjectsConfig(); } catch (e) {}
   initCloudUi();
   registerSW();
   preloadModelIndex();

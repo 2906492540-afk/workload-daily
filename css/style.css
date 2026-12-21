@@ -1393,3 +1393,29 @@ body.admin-locked { overflow: hidden; }
 .model-page.review-mode #modelSeqBtn { display: none !important; }
 .model-page.review-mode .model-top .model-title { pointer-events: none; }
 .model-legend .lg-review { font-size: 12px; font-weight: 600; line-height: 1.4; display: inline-block; padding: 2px 6px; border-radius: 6px; background: rgba(255,255,255,.14); }
+
+
+/* ===== v1.21.0: 漏检弹窗 UI 重做（标题/计数不换行、说明可折叠、列表独立滚动、按钮固定底部） ===== */
+.model-page.leak-open .model-card { display: none !important; }
+.leak-panel { max-height: 58%; }
+.leak-head { flex: none; flex-wrap: nowrap; }
+.leak-head b { flex: none; white-space: nowrap; font-size: 15px; }
+.leak-count { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.leak-actions { flex: none; }
+.model-page.leak-open .leak-panel .leak-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; padding: 6px 12px 0; }
+.leak-panel.collapsed .leak-foot { display: none; }
+.leak-help { flex: none; margin: 0 0 4px; font-size: 12px; }
+.leak-help summary { cursor: pointer; color: var(--muted); padding: 2px 0; }
+.leak-help .hint { margin: 4px 0 2px; line-height: 1.45; }
+.leak-tools { flex: none; }
+.leak-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; margin: 2px 0 0; padding-right: 2px; }
+.leak-foot { flex: none; padding: 8px 12px 10px; border-top: 1px solid var(--line); background: #fff; border-radius: 0 0 14px 14px; }
+.leak-foot .btn { width: 100%; }
+[data-theme="dark"] .leak-foot { background: #1a2421; border-top-color: #2a3631; }
+
+/* v1.21.0 multi-team history + init key */
+.cloud-team-history { margin: 6px 0 8px; }
+.cloud-team-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.cloud-team-chip { border: 1px solid var(--line); background: #fff; color: var(--ink); border-radius: 999px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+.cloud-team-chip.active { border-color: var(--brand); color: var(--brand); font-weight: 600; }
+[data-theme="dark"] .cloud-team-chip { background: #1c2529; color: var(--ink); }
