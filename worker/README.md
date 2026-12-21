@@ -10,7 +10,8 @@
 - 健康检查：`https://workload-cloud.workload606.workers.dev/api/health` → `{"ok":true,"service":"workload-cloud",...}`
 - D1 数据库：`workload-cloud`（binding 名 `DB`，表 `teams`、`submissions` 已建好）
 - 允许的网页来源：`https://2906492540-afk.github.io`
-- 团队码 `606` 已创建并已下发过云端配置；**v1.20.0 正式版/3D审核已上线**（2026-12-20）；**v1.21.0 多队建队密钥/项目配置已上线**（2026-12-21）。
+- 团队码 `606` 已创建并已下发过云端配置；**v1.20.0 正式版/3D审核已上线**（2026-12-20）；**v1.21.0 多队建队密钥/项目配置已上线**（2026-12-21）；**v1.22.0 项目部管理端/项目模板与队级配置分离已上线**（2026-12-21）。
+- v1.22.0：新增组织管理端接口 `/api/org/login|logout|password|overview|projects*|teams*|review|records` 与表 `org_projects`、`org_sessions`、`published_records`，`teams` 增加 `project_code / team_config_json / team_config_updated_at`，`submissions` 增加 `allow_org_edit`。升级步骤：① 执行数据库迁移 `cd worker && npx wrangler d1 execute workload-cloud --remote --file=./migrate_v122.sql`（旧库安全重跑，ALTER 报重复列可忽略）；② 设置组织管理员 Secrets：`npx wrangler secret put ORG_ADMIN_USER`、`npx wrangler secret put ORG_ADMIN_PASS`（至少 6 位；未配置时 `/api/org/login` 默认 `project` / `project123` 仅用于本地调试，正式务必设置）；③ `npx wrangler deploy`。管理端打开 `https://2906492540-afk.github.io/workload-daily/admin.html`，用组织账号登录后先在「施工队」里把已有 606 队挂到 PR-12 项目下。本项目 Worker 版本：`v1.22.0`。
 - v1.21.0：`POST /api/admin/init` 支持建队密钥——在 Worker → Settings → Variables and Secrets 增加 Secret `TEAM_INIT_KEY`（可选，未设置时保持旧行为任何人都能建队），前端建队时请求头 `X-Team-Init-Key`（encodeURIComponent 后发送）必须匹配；CORS 允许该头。部署命令：`cd worker && npx wrangler deploy`（不需要 D1 迁移）。
 - v1.20.0 表结构迁移（已有库执行）：直接运行 `npx wrangler d1 execute workload-cloud --remote --file=./migrate_v120.sql`（加 3 列 + 建 formal_records + 把旧 approved 提交回填为正式版 V1；完整新库表见 worker/schema.sql），迁移后执行 `wrangler deploy`。
 - v1.20.0 接口：`GET /api/formal` 返回正式版；`POST /api/review` 支持 `allowConflicts`、`version`（旧版本 409 STALE_REVIEW；冲突未确认 409 REVIEW_CONFLICTS；数据过期 409 STALE_DATA）；`GET /api/records?status=pending|approved|rejected` 筛选审核队列；`POST /api/status` 返回 version/baseVersion/formalVersion。

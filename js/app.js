@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.21.0';
+const APP_VERSION = 'v1.22.0';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
@@ -9010,9 +9010,12 @@ function cloudBuildConfigPayload() {
   };
 }
 
-function cloudApplyConfig(config, updatedAt) {
+function cloudApplyConfig(config, updatedAt, opts) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) return false;
-  const keys = ['team', 'projectKey', 'template', 'units', 'machineCatalog', 'taskCatalog', 'workerNames', 'taskPresets', 'presetRev'];
+  const opts2 = opts || {};
+  // v1.22.0: 项目模板不再覆盖队技术员维护的本队名单与机具（它们走 /api/team/config）
+  const keys = ['team', 'projectKey', 'template', 'units', 'taskCatalog', 'taskPresets', 'presetRev'];
+  if (!opts2.projectOnly) keys.push('machineCatalog', 'workerNames');
   const patch = {};
   for (const k of keys) if (config[k] !== undefined) patch[k] = config[k];
   const merged = Object.assign({}, db.settings, patch, {
@@ -9042,15 +9045,61 @@ function cloudApplyConfig(config, updatedAt) {
   return true;
 }
 
-async function cloudPullConfigWorker() {
-  const res = await cloudApi('/api/config');
+function cloudApplyTeamConfig(teamCfg) {
+  if (!teamCfg || typeof teamCfg !== 'object' || Array.isArray(teamCfg)) return false;
+  let changed = false;
+  if (Array.isArray(teamCfg.workerNames)) { db.settings.workerNames = normalizeWorkers(teamCfg.workerNames); changed = true; }
+  if (Array.isArray(teamCfg.machineCatalog) && teamCfg.machineCatalog.length) { db.settings.machineCatalog = normalizeMachineCatalog(teamCfg.machineCatalog); changed = true; }
+  if (!changed) return false;
+  saveDb();
+  syncSettingsUI();
+  try { if (state.form) { renderLaborWorkers(); renderMachineList(); } } catch (e) {}
+  return true;
+}
+
+async function cloudSyncTeamConfig(pushLocal) {
+  if (!cloudConfigured()) return { ok: false };
   const c = cloudCfg();
-  if (res.config && res.updatedAt && res.updatedAt !== c.cfgUpdatedAt) {
-    cloudApplyConfig(res.config, res.updatedAt);
-    return true;
+  if (!c.teamCode) return { ok: false };
+  const localCfg = {
+    workerNames: normalizeWorkers(db.settings.workerNames),
+    machineCatalog: normalizeMachineCatalog(db.settings.machineCatalog)
+  };
+  if (pushLocal) {
+    await cloudApi('/api/team/config', { method: 'PUT', body: { config: localCfg } });
+    return { ok: true, pushed: true };
   }
-  if (res.config && !c.cfgUpdatedAt) { cloudApplyConfig(res.config, res.updatedAt || ''); return true; }
-  return false;
+  const res = await cloudApi('/api/team/config');
+  if (res && res.config && typeof res.config === 'object') {
+    cloudApplyTeamConfig(res.config);
+    return { ok: true, pulled: true };
+  }
+  // 云端还没有本队配置：由本机作为首次配置上传（队技术员之后可再改）
+  await cloudApi('/api/team/config', { method: 'PUT', body: { config: localCfg } });
+  return { ok: true, pushed: true };
+}
+
+async function cloudPullConfigWorker() {
+  // v1.22.0: /api/team/check 返回「项目模板 + 队级配置」合并结果，并带版本时间
+  const c = cloudCfg();
+  if (!c.teamCode) return false;
+  const res = await cloudApi('/api/team/check', { method: 'POST', body: { teamCode: c.teamCode } });
+  let changed = false;
+  if (res.config && res.configUpdatedAt && res.configUpdatedAt !== c.cfgUpdatedAt) {
+    cloudApplyConfig(res.config, res.configUpdatedAt, { projectOnly: true });
+    changed = true;
+  } else if (res.config && !c.cfgUpdatedAt) {
+    cloudApplyConfig(res.config, res.configUpdatedAt || '', { projectOnly: true });
+    changed = true;
+  }
+  try {
+    if (res.teamConfig && typeof res.teamConfig === 'object' && Object.keys(res.teamConfig).length) {
+      if (cloudApplyTeamConfig(res.teamConfig)) changed = true;
+    } else if (!res.teamConfigUpdatedAt) {
+      await cloudSyncTeamConfig(false);
+    }
+  } catch (e) {}
+  return changed;
 }
 
 async function cloudUploadPending(manual) {
@@ -9158,6 +9207,14 @@ async function cloudSaveWorkerFromForm() {
   const chk = await cloudApi('/api/team/check', { method: 'POST', body: { teamCode: team }, cfg: next });
   saveCloudCfg(next);
   cloudRememberTeam(url, team, chk.teamName || team);
+  if (chk.config) cloudApplyConfig(chk.config, chk.configUpdatedAt || '', { projectOnly: true });
+  try {
+    if (chk.teamConfig && typeof chk.teamConfig === 'object' && Object.keys(chk.teamConfig).length) {
+      cloudApplyTeamConfig(chk.teamConfig);
+    } else {
+      await cloudSyncTeamConfig(false);
+    }
+  } catch (e) {}
   return chk;
 }
 
@@ -9732,6 +9789,65 @@ function bindCloudEvents() {
   }));
 }
 
+/* ================= v1.22.0 工人端：本队设置（队技术员维护人员名单与机具） ================= */
+function teamMachinesToText(list) {
+  return (list || []).map(m => `${m.name}|${m.unit || '台'}|${Number(m.defaultHours) || 8}`).join('\n');
+}
+
+function parseTeamMachinesText(text) {
+  const out = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const parts = line.split(/[|｜]/).map(x => x.trim());
+    const name = parts[0] || '';
+    if (!name) continue;
+    const unit = parts[1] || '台';
+    const hours = Math.max(0, Math.min(24, Number(parts[2]) || 8));
+    out.push({ name, unit, defaultHours: hours });
+  }
+  return normalizeMachineCatalog(out);
+}
+
+function renderTeamSheet() {
+  const name = ($('#teamSheetTitle') || {});
+  if (name) name.textContent = '本队设置 · ' + (db.settings.team || '');
+  const names = $('#teamNamesInput');
+  const mach = $('#teamMachinesInput');
+  if (names) names.value = normalizeWorkers(db.settings.workerNames).join('\n');
+  if (mach) mach.value = teamMachinesToText(machineCatalog());
+}
+
+function bindV122Events() {
+  const btn = $('#teamSettingsBtn');
+  if (btn) btn.addEventListener('click', () => {
+    renderTeamSheet();
+    openSheet('teamSheet');
+  });
+  const saveBtn = $('#teamSaveBtn');
+  if (saveBtn) saveBtn.addEventListener('click', async () => {
+    const names = normalizeWorkers(String(($('#teamNamesInput') || {}).value || '').split(/\r?\n/).map(x => x.trim()));
+    const machines = parseTeamMachinesText(($('#teamMachinesInput') || {}).value || '');
+    db.settings.workerNames = names;
+    db.settings.machineCatalog = machines.length ? machines : DEFAULT_MACHINE_CATALOG.map(m => ({ ...m }));
+    saveDb();
+    syncSettingsUI();
+    try { if (state.form) { renderLaborWorkers(); renderMachineList(); } } catch (e) {}
+    closeSheet('teamSheet');
+    if (cloudConfigured() && navigator.onLine) {
+      try {
+        await cloudSyncTeamConfig(true);
+        toast('本队设置已保存并同步到云端');
+        return;
+      } catch (e) {
+        toast('本队设置已保存；同步云端失败：' + (e.message || ''));
+        return;
+      }
+    }
+    toast('本队设置已保存');
+  });
+}
+
 /* ================= v1.17.0 工人端 / 管理端 ================= */
 function applyRoleUi() {
   document.body.classList.add(IS_WORKER ? 'role-worker' : 'role-admin');
@@ -9815,6 +9931,7 @@ function init() {
   bindV113Events();
   bindV115Events();
   bindWizardEvents();
+  bindV122Events();
   bindCloudEvents();
   initKeyboardGuard();
   applyDisplayPrefs();

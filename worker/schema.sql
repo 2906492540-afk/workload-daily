@@ -1,4 +1,4 @@
--- 606队施工日报 云端 D1 schema（v1.20.0：待审队列 + 唯一正式版本 formal_records）
+-- 606队施工日报 云端 D1 schema（v1.22.0：GPP 多项目 / 多施工队 / 项目部账号）
 -- 新库部署： wrangler d1 execute workload-cloud --file=./schema.sql --remote
 -- 旧库（v1.18/1.19）升级需先执行：
 --   ALTER TABLE submissions ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
@@ -12,6 +12,9 @@ CREATE TABLE IF NOT EXISTS teams (
   admin_hash TEXT NOT NULL,
   config_json TEXT NOT NULL DEFAULT '',
   config_updated_at TEXT NOT NULL DEFAULT '',
+  project_code TEXT NOT NULL DEFAULT '',
+  team_config_json TEXT NOT NULL DEFAULT '',
+  team_config_updated_at TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -47,3 +50,28 @@ CREATE TABLE IF NOT EXISTS formal_records (
 CREATE INDEX IF NOT EXISTS idx_submissions_team_date ON submissions (team_code, date);
 CREATE INDEX IF NOT EXISTS idx_submissions_team_uploaded ON submissions (team_code, uploaded_at);
 CREATE INDEX IF NOT EXISTS idx_formal_team_date ON formal_records (team_code, date);
+
+-- v1.22.0: GPP 项目部（一个项目部 → 多条管线项目 → 多个施工队）
+CREATE TABLE IF NOT EXISTS projects (
+  code TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  sort INTEGER NOT NULL DEFAULT 0,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  config_updated_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS org_accounts (
+  username TEXT PRIMARY KEY,
+  pass_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS org_sessions (
+  token TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
