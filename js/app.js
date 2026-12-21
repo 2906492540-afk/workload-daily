@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.20.0';
+const APP_VERSION = 'v1.20.1';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
@@ -9378,7 +9378,7 @@ function bindCloudEvents() {
   if (pullRecBtn) pullRecBtn.addEventListener('click', () => cloudRunButton(pullRecBtn, async () => {
     if (!cloudConfigured()) throw new Error('请先填写云端地址和团队码，并保存连接');
     if (!cloudCfg().adminPassword) throw new Error('请先填写云端管理口令，并保存连接');
-    // v1.20.0: 拉取「正式版」而不是 /api/records?status=approved —— 正式版是唯一权威数据，
+    // v1.20.1: 拉取「正式版」而不是 /api/records?status=approved —— 正式版是唯一权威数据，
     // 即使工人正在提交新修改（待审核），已通过的旧正式版仍然有效、也能被合并。
     const res = await cloudApi('/api/formal', { method: 'GET' });
     const m = cloudMergeRecords(res.records || []);

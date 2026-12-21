@@ -1256,12 +1256,14 @@ html[data-theme="dark"] .worker-chip.active { background: var(--brand); border-c
 
 
 /* ===== v1.17.0 工人端 / 管理端拆分 ===== */
-body[data-role="worker"] .tabbar,
+/* v1.20.1: 工人端底部保留「今日 / 选件」两个入口（选件直接打开 3D 选件界面） */
+body[data-role="worker"] .tabbar { display: flex !important; }
+body[data-role="worker"] .tabbar .tab[data-view="more"] { display: none !important; }
 body[data-role="worker"] #moreBtn,
 body[data-role="worker"] #workersManageBtn,
 body[data-role="worker"] #editMachineQuickBtn,
 body[data-role="worker"] #saveMachineQuickBtn { display: none !important; }
-body[data-role="worker"] .main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
+body[data-role="worker"] .main { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
 /* v1.17.1: 工人端保留切换工段/模型入口 */
 body[data-role="worker"] .area-badge::after { content: " ▾"; font-size: 10px; opacity: .85; }
 body[data-role="worker"] .bar-tools .more-btn { display: none; }
@@ -1379,6 +1381,7 @@ body.admin-locked { overflow: hidden; }
 [data-theme="dark"] .review-filter { background: #1b2723; }
 
 /* 3D 审核查看模式 */
+.model-review-banner[hidden] { display: none !important; }
 .model-review-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; background: #173f36; color: #fff; font-size: 12.5px; line-height: 1.4; }
 .model-review-banner b { font-weight: 600; flex: 1; min-width: 0; }
 .model-review-banner .btn { flex: none; color: #fff; border-color: rgba(255,255,255,.35); background: rgba(255,255,255,.12); }
