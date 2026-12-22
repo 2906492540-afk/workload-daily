@@ -1,4 +1,4 @@
-// GPP 项目部管理端（v1.23.0）：多项目 / 多施工队 / 审核 / 台账 / 3D 审阅
+// GPP 项目部管理端（v1.24.0）：多项目 / 多施工队 / 审核 / 台账 / 3D 审阅
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

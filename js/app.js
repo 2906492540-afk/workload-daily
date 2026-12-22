@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.23.0';
+const APP_VERSION = 'v1.24.0';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
@@ -16,7 +16,7 @@ const MODEL_GRID_LAYOUTS = {
   'PR-12-M2': { nums: [['05', 0], ['06', 6000], ['07', 12000], ['08', 18000], ['09', 24000], ['10', 30000], ['11', 36000], ['12', 42000]], lets: [['A', 15000], ['B', 21000]] },
   'PR-12-M3': { nums: [['13', 0], ['14', 6000], ['15', 12000], ['16', 18000], ['17', 24000], ['18', 30000], ['19', 36000]], lets: [['A', 0], ['B', 3800], ['C', 9800]] },
   'PR-12-M4': { nums: [['20', 0], ['21', 6000], ['22', 12000], ['23', 18000], ['24', 24000], ['25', 30000], ['26', 36000], ['27', 42000]], lets: [['A', 0], ['B', 6000], ['C', 10410], ['D', 13010]] },
-  'PR-12-M5': { nums: [['28', 0], ['29', 6000], ['30', 12000], ['31', 18000], ['32', 24000], ['33', 30000], ['34', 36000]], lets: [['A', -30000], ['B', -24000]] },
+  'PR-12-M5': { nums: [['28', 0], ['29', 6000], ['30', 12000], ['31', 18000], ['32', 24000], ['33', 30000], ['34', 36000]], lets: [['A', -30000], ['B', -24000]] },  'PR-09-M4': { nums: [['25', 0], ['26', 6000], ['27', 12000], ['28', 18000], ['29', 24000], ['30', 30000], ['31', 35000]], lets: [['9A', 0], ['9B', 6000]] },
 };
 const OLD_DEFAULT_TEMPLATE = `【{team}队施工日报】{date}
 一、人工：{labor}
@@ -110,7 +110,7 @@ const MODEL_GRID_AXES = {
   'PR-12-M2': { nums: ['05', '06', '07', '08', '09', '10', '11', '12'], letters: ['A', 'B'] },
   'PR-12-M3': { nums: ['13', '14', '15', '16', '17', '18', '19'], letters: ['A', 'B', 'C'] },
   'PR-12-M4': { nums: ['21', '22', '23', '24', '25', '26', '27'], letters: ['A', 'B', 'C', 'D'] },
-  'PR-12-M5': { nums: ['28', '29', '30', '31', '32', '33', '34'], letters: ['A', 'B'] }
+  'PR-12-M5': { nums: ['28', '29', '30', '31', '32', '33', '34'], letters: ['A', 'B'] }  ,'PR-09-M4': { nums: ['25', '26', '27', '28', '29', '30', '31'], letters: ['9A', '9B'] }
 };
 
 // v1.21.0：项目/模型配置化。models/projects.json 是唯一配置来源，这里内置一份兜底，离线/加载失败时照常可用。
@@ -124,9 +124,10 @@ const BUILTIN_PROJECTS = {
     gridAxes: MODEL_GRID_AXES
   },
   'PR-09': {
-    name: 'PR-09 管线', use3d: false,
-    areas: [], defaultArea: '', areaPresets: ['PR-09'],
-    gridLayouts: {}, gridAxes: {}
+    name: 'PR-09 管线', use3d: true,
+    areas: ['PR-09-M4'], defaultArea: 'PR-09-M4', areaPresets: ['PR-09-M4'],
+    gridLayouts: { 'PR-09-M4': MODEL_GRID_LAYOUTS['PR-09-M4'] },
+    gridAxes: { 'PR-09-M4': MODEL_GRID_AXES['PR-09-M4'] }
   }
 };
 let PROJECTS_CFG = JSON.parse(JSON.stringify(BUILTIN_PROJECTS));

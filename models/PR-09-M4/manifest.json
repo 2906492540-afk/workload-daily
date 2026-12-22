@@ -1,0 +1,29 @@
+{
+ "area": "PR-09-M4",
+ "name": "PR-09-M4 钢结构",
+ "version": "20261222",
+ "generated": "2026-12-22T07:24:22",
+ "partsCount": 836,
+ "files": [
+  {
+   "url": "./parts.json",
+   "size": 354793,
+   "sha256": "e640e310f5ed80b7f51409631e43f8f46c5c7e63a9bc26974d54fccef7896b92"
+  },
+  {
+   "url": "./links.json",
+   "size": 197495,
+   "sha256": "2091b9c4dade92b76752e4a338ad32478440c865042e4e6000aa015ae4bebcf6"
+  },
+  {
+   "url": "./model.glb",
+   "size": 2258912,
+   "sha256": "bdb543c1b44d562907e0cb76e0d6f2fe6d12d1f6673ebe3e7a3c2edf96068690"
+  },
+  {
+   "url": "./bom.json",
+   "size": 18049,
+   "sha256": "6015455b709e0823c7d7bfbef4596e246a917510cc8c06d3b444e367e7a2e147"
+  }
+ ]
+}

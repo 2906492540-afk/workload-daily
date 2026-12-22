@@ -17,6 +17,7 @@ body.admin-console { background: #eef2f0; }
 .org-topbar { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 20px; background: linear-gradient(135deg, #0f6b5c 0%, #0a4f44 100%); color: #fff; box-shadow: 0 2px 12px rgba(8, 46, 40, .25); }
 .org-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .org-brand-mark { flex: none; width: 38px; height: 38px; border-radius: 10px; background: rgba(255, 255, 255, .16); border: 1px solid rgba(255, 255, 255, .28); display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 13px; letter-spacing: .5px; }
+.org-brand > div { min-width: 0; }
 .org-brand-title { font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .org-brand-dot { opacity: .55; }
 .org-brand-sub { font-size: 11px; opacity: .76; margin-top: 1px; }
@@ -117,16 +118,20 @@ body.admin-console { background: #eef2f0; }
 .org3d-foot { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); background: #0f2b25; color: #d6e8e2; font-size: 12px; line-height: 1.5; }
 
 @media (max-width: 720px) {
-  .org-topbar { padding: 9px 12px; }
-  .org-brand-title { font-size: 14px; }
+  .org-topbar { padding: 8px 10px; gap: 8px; min-height: 48px; }
+  .org-brand { gap: 8px; flex: 1 1 auto; }
+  .org-brand-mark { width: 32px; height: 32px; border-radius: 8px; font-size: 11px; }
+  .org-brand-title { font-size: 15px; }
   .org-brand-sub { display: none; }
-  .org-nav { top: 56px; padding: 0 8px; }
+  .org-user { gap: 6px; }
+  .org-nav { top: 48px; padding: 0 8px; }
   .org-tab { padding: 11px 11px; font-size: 13px; }
   .org-main { padding: 12px 10px 50px; }
   .org-stat-grid { grid-template-columns: repeat(2, 1fr); }
   .org-stat .num { font-size: 22px; }
   .org-form-grid { grid-template-columns: 1fr; }
-  .org-user-pill { max-width: 90px; }
+  .org-user-pill { max-width: 96px; font-size: 11px; padding: 3px 8px; }
+  .org-topbar .btn.mini { padding: 5px 9px; font-size: 12px; min-height: 30px; white-space: nowrap; }
   .org-view-head h2 { font-size: 17px; }
   .org-rec-actions .btn.mini { padding: 6px 10px; }
   .org-project-cards { grid-template-columns: 1fr; }
