@@ -329,8 +329,9 @@ function rowVersion(row) { const n = Number(row && row.version); return Number.i
 function rowBaseVersion(row) { const n = Number(row && row.base_version); return Number.isFinite(n) ? n : 0; }
 function rowConflicts(row) { const v = safeJson(row && row.conflicts_json, []); return Array.isArray(v) ? v : []; }
 
-// 正式数据冲突检测：只把「3D 构件编号(part id)」在不同已通过版本中重复视为 duplicate。
-// 工作量编号（works.codes）允许多个同编号构件分多天安装（BOM qty>1），不判冲突。
+// 正式数据冲突检测：构件编号(part id)在不同模型/工段之间会重复（例如 M1 的 908488 与 M2 的 908488），
+// 不能只凭 id 判重；必须同时对照 areaId（旧记录没有 areaId 时用该记录唯一的 works areaId 推定），
+// 再以 mark/spec 兜底校验，避免跨工段误报 duplicate。工作量编号（works.codes）不判冲突。
 function detectConflicts(payload, date, recordId, formalRows, baseVersion, formalVersion) {
   const conflicts = [];
   const p = payload && typeof payload === 'object' ? payload : {};
@@ -345,7 +346,7 @@ function detectConflicts(payload, date, recordId, formalRows, baseVersion, forma
     const id = String(part.id || '').trim();
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    ids.push({ id, mark: String(part.mark || ''), spec: String(part.spec || '') });
+    ids.push({ id, mark: String(part.mark || '').trim(), spec: String(part.spec || '').trim(), areaId: String(part.areaId || '').trim() });
   }
   if (ids.length) {
     const byId = new Map();
@@ -353,6 +354,17 @@ function detectConflicts(payload, date, recordId, formalRows, baseVersion, forma
       if (!f || String(f.record_id) === String(recordId)) continue;
       const fp = safeJson(f.payload_json, null);
       if (!fp || !Array.isArray(fp.parts)) continue;
+      const fpAreas = new Set();
+      for (const part of fp.parts) {
+        if (!part || typeof part !== 'object') continue;
+        const a = String(part.areaId || '').trim();
+        if (a) fpAreas.add(a);
+      }
+      for (const w of (Array.isArray(fp.works) ? fp.works : [])) {
+        const a = String((w && w.areaId) || '').trim();
+        if (a) fpAreas.add(a);
+      }
+      const legacyArea = fpAreas.size === 1 ? [...fpAreas][0] : '';
       for (const part of fp.parts) {
         if (!part || typeof part !== 'object') continue;
         const id = String(part.id || '').trim();
@@ -360,7 +372,10 @@ function detectConflicts(payload, date, recordId, formalRows, baseVersion, forma
         if (!byId.has(id)) byId.set(id, []);
         byId.get(id).push({
           date: String(f.date || fp.date || ''),
-          recordId: String(f.record_id || '')
+          recordId: String(f.record_id || ''),
+          areaId: String(part.areaId || legacyArea || '').trim(),
+          mark: String(part.mark || '').trim(),
+          spec: String(part.spec || '').trim()
         });
       }
     }
@@ -368,6 +383,12 @@ function detectConflicts(payload, date, recordId, formalRows, baseVersion, forma
       const hits = byId.get(it.id);
       if (!hits) continue;
       for (const h of hits.slice(0, 6)) {
+        if (it.areaId && h.areaId && it.areaId !== h.areaId) continue;
+        // 至少一方缺 areaId 时按 mark/spec 再核对，避免同号不同件误判
+        if (!it.areaId || !h.areaId) {
+          if ((it.mark || h.mark) && it.mark !== h.mark) continue;
+          if ((it.spec || h.spec) && it.spec !== h.spec) continue;
+        }
         conflicts.push({ type: 'duplicate', kind: 'part', key: it.id, mark: it.mark, spec: it.spec, date: h.date, recordId: h.recordId });
       }
     }
