@@ -10,8 +10,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="项目部管理端">
   <link rel="apple-touch-icon" href="./icon-192.png">
-  <link rel="stylesheet" href="./css/style.css">
-  <link rel="stylesheet" href="./css/admin.css">
+  <link rel="stylesheet" href="./css/style.css?v=1.25.0">
+  <link rel="stylesheet" href="./css/admin.css?v=1.25.0">
 </head>
 <body data-role="admin" class="admin-console">
   <!-- 项目部登录 -->
@@ -155,6 +155,14 @@
           <p class="hint">GPP 项目部共用一个账号；账号密码保存在云端 D1（首次由服务器环境变量初始化）。施工队的管理口令由队技术员在工人端维护。</p>
         </div>
         <div class="org-card">
+          <h3>版本与更新</h3>
+          <p class="hint">当前版本：<b id="orgSetVersion">-</b></p>
+          <div class="org-update-actions">
+            <button type="button" class="btn mini" id="orgCheckUpdateBtn">检查更新</button>
+            <span class="hint" id="orgUpdateStatus"></span>
+          </div>
+        </div>
+        <div class="org-card">
           <h3>修改项目部密码</h3>
           <label class="field"><span>当前密码</span><input type="password" id="orgPassOld" autocomplete="current-password"></label>
           <label class="field"><span>新密码（至少 6 位）</span><input type="password" id="orgPassNew" autocomplete="new-password"></label>
@@ -165,15 +173,41 @@
     </main>
   </div>
 
-  <!-- 3D 审核查看 -->
+  <!-- 3D 审核查看（v1.25.0：选件式界面，冲突红色标记 + 定位） -->
   <div id="org3dOverlay" class="org3d-overlay" hidden>
     <div class="org3d-head">
-      <div><b id="org3dTitle">3D 审核查看</b><span class="org3d-legend" id="org3dLegend"></span></div>
-      <button type="button" class="btn mini" id="org3dCloseBtn">关闭</button>
+      <button type="button" class="org3d-back" id="org3dCloseBtn">‹ 返回</button>
+      <div class="org3d-titlewrap">
+        <b id="org3dTitle">3D 选件</b>
+        <span class="org3d-legend" id="org3dLegend"></span>
+      </div>
+      <span class="org3d-date" id="org3dNote"></span>
     </div>
-    <div id="org3dAreas" class="org3d-areas" hidden></div>
-    <canvas id="org3dCanvas"></canvas>
+    <div class="org3d-bar">
+      <div id="org3dAreas" class="org3d-areas" hidden></div>
+      <div id="org3dFilters" class="org3d-filters"></div>
+    </div>
+    <div id="org3dConflicts" class="org3d-conflicts" hidden></div>
+    <div class="org3d-canvas-wrap">
+      <canvas id="org3dCanvas"></canvas>
+      <div class="org3d-hint" id="org3dHint">拖动旋转 · 滚轮/双指缩放 · 点击构件看详情</div>
+      <div class="org3d-ctrls">
+        <button type="button" class="org3d-ctrl" id="org3dZoomIn" aria-label="放大">＋</button>
+        <button type="button" class="org3d-ctrl" id="org3dZoomOut" aria-label="缩小">－</button>
+        <button type="button" class="org3d-ctrl" id="org3dReset" aria-label="复位视角">复位</button>
+      </div>
+      <div id="org3dDetail" class="org3d-detail" hidden></div>
+    </div>
     <div class="org3d-foot" id="org3dFoot"></div>
+  </div>
+
+  <!-- 管理端更新提示（v1.25.0） -->
+  <div id="orgUpdateBar" class="org-update-bar" hidden>
+    <div class="org-update-text" id="orgUpdateText"></div>
+    <div class="org-update-btns">
+      <button type="button" class="btn mini primary" id="orgUpdateNow">立即更新</button>
+      <button type="button" class="btn mini" id="orgUpdateLater">稍后</button>
+    </div>
   </div>
 
   <!-- 通用确认 / 输入弹窗 -->
@@ -190,8 +224,8 @@
   </div>
 
   <div id="orgToast" class="toast" hidden></div>
-  <script src="./vendor/three.min.js"></script>
-  <script src="./js/part-areas.js"></script>
-  <script type="module" src="./js/admin-console.js"></script>
+  <script src="./vendor/three.min.js?v=1.25.0"></script>
+  <script src="./js/part-areas.js?v=1.25.0"></script>
+  <script type="module" src="./js/admin-console.js?v=1.25.0"></script>
 </body>
 </html>

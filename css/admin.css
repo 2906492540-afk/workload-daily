@@ -163,3 +163,101 @@ body.admin-console { background: #eef2f0; }
   .org-cum-area { grid-template-columns: 1fr; gap: 6px; }
   .org3d-areas { padding: 6px 10px; }
 }
+
+/* ===== v1.25.0 管理端更新提示 + 3D 选件式审阅 ===== */
+.org-update-bar {
+  position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
+  width: calc(100% - 24px); max-width: 640px; z-index: 150;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  background: #fff7d6; color: #5b4300; border: 1px solid #e7d28a;
+  border-radius: 12px; padding: 9px 12px; box-shadow: 0 8px 24px rgba(0,0,0,.22);
+  font-size: 13px; line-height: 1.4;
+}
+.org-update-bar[hidden] { display: none !important; }
+.org-update-text { flex: 1; min-width: 0; font-weight: 600; }
+.org-update-btns { display: flex; gap: 6px; flex: none; }
+.org-update-btns .btn.mini { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+
+.org3d-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+  background: #0f6b5c; color: #fff; font-size: 13.5px; flex: none;
+}
+.org3d-head > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.org3d-back {
+  flex: none; border: 1px solid rgba(255,255,255,.4); background: rgba(255,255,255,.12);
+  color: #fff; border-radius: 999px; padding: 6px 11px; font-size: 13px; cursor: pointer; line-height: 1.2;
+}
+.org3d-titlewrap { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+#org3dTitle { font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.org3d-legend { display: flex; flex-wrap: wrap; gap: 3px 10px; font-size: 11px; color: #e2f3ee; line-height: 1.4; }
+.org3d-legend .lg { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.org3d-legend .lg i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.org3d-date {
+  flex: none; font-size: 11px; padding: 4px 8px; border-radius: 999px;
+  background: rgba(255,255,255,.16); color: #fff; white-space: nowrap;
+}
+.org3d-date[hidden] { display: none !important; }
+
+.org3d-bar { background: #fff; padding: 6px 10px; display: flex; flex-direction: column; gap: 6px; flex: none; border-bottom: 1px solid #e5ebf1; }
+.org3d-areas { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; background: transparent; border-bottom: none; }
+.org3d-areas[hidden] { display: none !important; }
+.org3d-chip { border: 1px solid #cfd8e0; background: #f5f8fa; color: #33475b; border-radius: 999px; padding: 4px 11px; font-size: 12px; cursor: pointer; }
+.org3d-chip.active { background: #0f6b5c; color: #fff; font-weight: 700; border-color: #0f6b5c; }
+.org3d-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.org3d-filter { border: 1px solid #cfd8e0; background: #fff; color: #33475b; border-radius: 999px; padding: 5px 11px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.org3d-filter.active { background: #0f6b5c; border-color: #0f6b5c; color: #fff; font-weight: 600; }
+.org3d-conflicts {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 6px 10px; background: #fff1ef; border-bottom: 1px solid #f3c9c2; flex: none;
+  max-height: 92px; overflow-y: auto;
+}
+.org3d-conflicts[hidden] { display: none !important; }
+.org3d-conflicts-title { color: #a3251a; font-size: 12px; font-weight: 700; }
+.org3d-conflict-chip { border: 1px solid #e49a90; background: #fff; color: #a3251a; border-radius: 999px; padding: 3px 9px; font-size: 11.5px; cursor: pointer; }
+
+.org3d-canvas-wrap { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #e9eef5; }
+.org3d-overlay .org3d-canvas-wrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; flex: none; min-height: 0; background: #e9eef5; touch-action: none; }
+.org3d-hint {
+  position: absolute; top: 8px; left: 10px; z-index: 2;
+  background: rgba(255,255,255,.92); color: #40556b; font-size: 11px;
+  padding: 4px 9px; border-radius: 999px; pointer-events: none; box-shadow: 0 1px 4px rgba(0,0,0,.08);
+}
+.org3d-ctrls { position: absolute; right: 10px; bottom: 10px; z-index: 3; display: flex; flex-direction: column; gap: 6px; }
+.org3d-ctrl {
+  width: 38px; height: 38px; border-radius: 10px; border: 1px solid #d7e0e8;
+  background: rgba(255,255,255,.94); color: #33475b; font-size: 16px; font-weight: 700;
+  cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.12);
+}
+.org3d-ctrl#org3dReset { font-size: 11px; }
+.org3d-detail {
+  position: absolute; left: 8px; right: 56px; bottom: 10px; z-index: 4;
+  background: #fff; border-radius: 12px; padding: 10px 12px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.22); font-size: 12.5px; color: #33475b;
+  max-height: 44%; overflow-y: auto; border: 1px solid #e6edf3;
+}
+.org3d-detail[hidden] { display: none !important; }
+.org3d-detail-head { display: flex; align-items: center; gap: 8px; }
+.org3d-detail-head b { font-size: 16px; color: #173f36; flex: 1; min-width: 0; word-break: break-word; }
+.org3d-badge { flex: none; font-size: 11px; padding: 2px 7px; border-radius: 999px; background: #eef2f5; color: #5b6b7a; white-space: nowrap; }
+.org3d-badge.conflict { background: #ffe6e2; color: #b3261a; }
+.org3d-badge.today { background: #fff3c4; color: #7a5a00; }
+.org3d-badge.formal { background: #dcf7e8; color: #176b3d; }
+.org3d-detail-x { flex: none; border: none; background: #f1f5f8; color: #5b6b7a; width: 26px; height: 26px; border-radius: 8px; font-size: 16px; line-height: 1; cursor: pointer; }
+.org3d-detail-meta { margin-top: 5px; color: #5b6b7a; font-size: 12px; line-height: 1.5; }
+.org3d-detail-conflict { margin-top: 5px; color: #b3261a; font-size: 12px; line-height: 1.45; font-weight: 600; }
+.org3d-detail-actions { margin-top: 7px; display: flex; gap: 8px; }
+.org3d-foot {
+  padding: 7px 12px calc(7px + env(safe-area-inset-bottom));
+  background: #0f2b25; color: #d6e8e2; font-size: 12px; line-height: 1.5; flex: none;
+}
+@media (max-width: 720px) {
+  #org3dTitle { font-size: 14px; }
+  .org3d-back { padding: 5px 9px; font-size: 12px; }
+  .org3d-hint { display: none; }
+  .org3d-bar { padding: 5px 8px; }
+  .org3d-detail { right: 8px; bottom: 54px; left: 8px; max-height: 38%; }
+  .org3d-ctrls { flex-direction: row; bottom: 8px; right: 8px; }
+  .org3d-ctrl { width: 34px; height: 34px; font-size: 14px; }
+  .org-update-bar { top: 6px; width: calc(100% - 12px); font-size: 12px; padding: 8px 10px; }
+}

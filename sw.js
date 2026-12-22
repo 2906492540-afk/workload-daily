@@ -1,4 +1,4 @@
-const VERSION = 'v1.24.0';
+const VERSION = 'v1.25.0';
 const CACHE = 'workload-' + VERSION;
 
 const ASSETS = [
@@ -25,7 +25,10 @@ const ASSETS = [
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE)
-      .then(cache => cache.addAll(ASSETS))
+      // 绕过 HTTP 缓存，确保安装的新版 SW 缓存的是当前线上文件
+      .then(cache => Promise.all(ASSETS.map(u => fetch(new Request(u, { cache: 'reload' })).then(resp => {
+        if (resp && resp.ok) return cache.put(u, resp);
+      }).catch(() => {}))))
       .then(() => self.skipWaiting())
   );
 });
@@ -59,16 +62,18 @@ self.addEventListener('fetch', event => {
   // v1.19.0: API 请求（审核状态/日报列表等）永远走网络，绝不能被 SW 缓存成旧状态
   if (url.pathname.indexOf('/api/') !== -1) return;
 
+  // v1.25.0: 页面与静态资源改 network-first —— 有网永远取最新版，离线回退缓存；
+  // 解决旧版 cache-first(ignoreSearch) 把管理端/工人端卡在旧 HTML/JS 的问题。
   event.respondWith(
-    caches.match(req, { ignoreSearch: true }).then(cached => {
-      if (cached) return cached;
-      return fetch(req).then(resp => {
-        if (resp && resp.ok && resp.type === 'basic') {
-          const copy = resp.clone();
-          caches.open(CACHE).then(cache => cache.put(req, copy)).catch(() => {});
-        }
-        return resp;
-      }).catch(() => {
+    fetch(req, { cache: 'no-store' }).then(resp => {
+      if (resp && resp.ok && resp.type === 'basic') {
+        const copy = resp.clone();
+        caches.open(CACHE).then(cache => cache.put(req, copy)).catch(() => {});
+      }
+      return resp;
+    }).catch(() => {
+      return caches.match(req, { ignoreSearch: true }).then(cached => {
+        if (cached) return cached;
         if (req.mode === 'navigate') {
           return caches.match(/admin\.html$/.test(url.pathname) ? './admin.html' : './index.html');
         }
@@ -80,3 +85,4 @@ self.addEventListener('fetch', event => {
     })
   );
 });
+

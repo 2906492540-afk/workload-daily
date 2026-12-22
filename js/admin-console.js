@@ -1,10 +1,12 @@
-// GPP 项目部管理端（v1.24.0）：多项目 / 多施工队 / 审核 / 台账 / 3D 审阅
+// GPP 项目部管理端（v1.25.0）：多项目 / 多施工队 / 审核 / 台账 / 3D 选件式审阅
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const DEFAULT_SERVER = 'https://workload-cloud.workload606.workers.dev';
 const ORG_SESSION_KEY = 'workload-org-session-v1';
 const ORG_URL_KEY = 'workload-org-url-v1';
+const ADMIN_VERSION = 'v1.25.0';
+window.__ADMIN_VERSION = ADMIN_VERSION;
 
 const state = {
   server: DEFAULT_SERVER, token: '', username: '',
@@ -557,7 +559,7 @@ function renderRecords() {
   </div>`).join('');
 }
 
-/* ---------- 3D 审核查看 ---------- */
+/* ---------- 3D 选件式审核查看（v1.25.0） ---------- */
 let viewer = null;
 function parseGLB(buffer) {
   const dv = new DataView(buffer);
@@ -586,30 +588,65 @@ function parseGLB(buffer) {
   } else { indices = new Uint32Array(posAcc.count); for (let i = 0; i < posAcc.count; i++) indices[i] = i; }
   return { positions, indices };
 }
-function close3D() {
-  $('#org3dOverlay').hidden = true;
-  state.cur3D = null;
-  if (viewer) {
-    try { viewer.renderer.dispose(); } catch (e) {}
-    viewer = null;
-  }
+function disposeViewer() {
+  if (!viewer) return;
+  try { viewer.renderer.dispose(); } catch (e) {}
+  try {
+    viewer.scene.traverse(o => {
+      if (o.geometry) try { o.geometry.dispose(); } catch (e) {}
+      if (o.material) {
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) {
+          try { if (m.map) m.map.dispose(); } catch (e) {}
+          try { m.dispose(); } catch (e) {}
+        }
+      }
+    });
+  } catch (e) {}
+  if (viewer._flashTimer) { clearInterval(viewer._flashTimer); viewer._flashTimer = null; }
+  viewer = null;
 }
-function setupPointerRotate(canvas) {
-  let dragging = false, lx = 0, ly = 0;
-  canvas.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; try { canvas.setPointerCapture(e.pointerId); } catch (er) {} });
-  canvas.addEventListener('pointermove', e => {
-    if (!dragging || !viewer) return;
-    viewer.az -= (e.clientX - lx) * 0.008;
-    viewer.el = Math.max(-0.2, Math.min(1.4, viewer.el + (e.clientY - ly) * 0.006));
-    lx = e.clientX; ly = e.clientY; draw3D();
-  });
-  const up = e => { dragging = false; };
-  canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
-  canvas.addEventListener('wheel', e => { if (!viewer) return; e.preventDefault(); viewer.radius = Math.max(viewer.minR, viewer.radius * (e.deltaY > 0 ? 1.12 : 0.9)); draw3D(); }, { passive: false });
+function close3D() {
+  const ov = $('#org3dOverlay'); if (ov) ov.hidden = true;
+  disposeViewer();
+  state.cur3D = null;
+  const d = $('#org3dDetail'); if (d) d.hidden = true;
+  const c = $('#org3dConflicts'); if (c) c.hidden = true;
+}
+function makeLabelSprite(TH, text, color = '#e74c3c') {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 96;
+  const g = c.getContext('2d');
+  const r = 20; g.beginPath(); g.moveTo(r, 6); g.lineTo(512 - r, 6); g.quadraticCurveTo(506, 6, 506, 6 + r); g.lineTo(506, 90 - r); g.quadraticCurveTo(506, 90, 506 - r, 90); g.lineTo(r, 90); g.quadraticCurveTo(6, 90, 6, 90 - r); g.lineTo(6, 6 + r); g.quadraticCurveTo(6, 6, r, 6); g.closePath();
+  g.fillStyle = color; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 6; g.stroke();
+  g.font = 'bold 42px "Microsoft YaHei", "PingFang SC", sans-serif'; g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(String(text || '').slice(0, 18), 256, 49, 470);
+  const tex = new TH.CanvasTexture(c); tex.minFilter = TH.LinearFilter;
+  const sp = new TH.Sprite(new TH.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false }));
+  sp.scale.set(3200, 600, 1); sp.renderOrder = 999;
+  return sp;
+}
+function addBox(TH, scene, bbox, color, opacity, withEdges = true, opts = {}) {
+  if (!Array.isArray(bbox) || bbox.length !== 6) return null;
+  const b = bbox.map(Number); if (!b.every(Number.isFinite)) return null;
+  const group = new TH.Group();
+  const sx = Math.max(20, b[3] - b[0]), sy = Math.max(20, b[4] - b[1]), sz = Math.max(20, b[5] - b[2]);
+  const geo = new TH.BoxGeometry(sx, sy, sz);
+  const mesh = new TH.Mesh(geo, new TH.MeshBasicMaterial({ color, transparent: true, opacity: opacity == null ? 0.38 : opacity, depthWrite: false }));
+  mesh.position.set((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2);
+  group.add(mesh);
+  const edges = new TH.LineSegments(new TH.EdgesGeometry(geo), new TH.LineBasicMaterial({ color, transparent: true, opacity: 0.95 }));
+  edges.position.copy(mesh.position); group.add(edges);
+  if (opts.label) {
+    const sp = makeLabelSprite(TH, opts.label, opts.labelColor || '#e74c3c');
+    sp.position.set((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + 700);
+    group.add(sp);
+  }
+  scene.add(group);
+  return { group, mesh, edges, partId: String(opts.partId || ''), kind: opts.kind || '', baseOpacity: opacity == null ? 0.38 : opacity };
 }
 function draw3D() {
   if (!viewer) return;
-  const TH = window.THREE, v = viewer;
+  const v = viewer;
   const w = v.canvas.clientWidth || 800, h = v.canvas.clientHeight || 600;
   v.renderer.setSize(w, h, false);
   v.camera.aspect = w / h; v.camera.updateProjectionMatrix();
@@ -621,21 +658,86 @@ function draw3D() {
   v.camera.lookAt(v.target);
   v.renderer.render(v.scene, v.camera);
 }
-function addBox(TH, scene, bbox, color, opacity, withEdges = true) {
-  if (!Array.isArray(bbox) || bbox.length !== 6) return null;
-  const b = bbox.map(Number); if (!b.every(Number.isFinite)) return null;
-  const sx = Math.max(20, b[3] - b[0]), sy = Math.max(20, b[4] - b[1]), sz = Math.max(20, b[5] - b[2]);
-  const geo = new TH.BoxGeometry(sx, sy, sz);
-  const mesh = new TH.Mesh(geo, new TH.MeshBasicMaterial({ color, transparent: true, opacity: opacity == null ? 0.38 : opacity, depthWrite: false }));
-  mesh.position.set((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2);
-  scene.add(mesh);
-  if (withEdges) {
-    const edges = new TH.LineSegments(new TH.EdgesGeometry(geo), new TH.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }));
-    edges.position.copy(mesh.position); scene.add(edges);
+function pick3DPart(clientX, clientY) {
+  const v = viewer; if (!v) return null;
+  const TH = window.THREE; const rect = v.canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+  const ny = -((clientY - rect.top) / rect.height) * 2 + 1;
+  const rc = new TH.Raycaster(); rc.setFromCamera(new TH.Vector2(nx, ny), v.camera);
+  const tmp = new TH.Vector3(); let best = null, bestDist = Infinity;
+  for (const p of (v.md.partsJson.parts || [])) {
+    const b = p && p.bbox; if (!Array.isArray(b) || b.length !== 6) continue;
+    const bb = b.map(Number); if (!bb.every(Number.isFinite)) continue;
+    const box = new TH.Box3(new TH.Vector3(bb[0], bb[1], bb[2]), new TH.Vector3(bb[3], bb[4], bb[5]));
+    const hit = rc.ray.intersectBox(box, tmp);
+    if (hit) { const d = v.camera.position.distanceTo(hit); if (d < bestDist) { bestDist = d; best = p; } }
   }
-  return { min: new TH.Vector3(b[0], b[1], b[2]), max: new TH.Vector3(b[3], b[4], b[5]) };
+  return best;
 }
-
+function setupPointerRotate(canvas) {
+  const pointers = new Map();
+  let pinch = null, down = null;
+  canvas.addEventListener('pointerdown', e => {
+    try { canvas.setPointerCapture(e.pointerId); } catch (er) {}
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 1) down = { x: e.clientX, y: e.clientY, moved: 0, t: Date.now() };
+    else { pinch = null; down = null; }
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!viewer || !pointers.has(e.pointerId)) return;
+    const prev = pointers.get(e.pointerId);
+    const cur = { x: e.clientX, y: e.clientY };
+    pointers.set(e.pointerId, cur);
+    if (pointers.size >= 2) {
+      const pts = [...pointers.values()];
+      const a = pts[0], b = pts[1];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      if (pinch) {
+        const ratio = pinch.dist / dist;
+        viewer.radius = Math.max(viewer.minR, Math.min(viewer.maxR || 2000000, viewer.radius * ratio));
+        const dx = mid.x - pinch.mid.x, dy = mid.y - pinch.mid.y;
+        const h = viewer.canvas.clientHeight || 600; const scale = viewer.radius * 0.0019;
+        const cp = viewer.camera.position;
+        const right = { x: cp.x - viewer.target.x, y: cp.y - viewer.target.y, z: 0 };
+        const rl = Math.hypot(right.x, right.y) || 1; right.x /= rl; right.y /= rl;
+        // 屏幕右方向 = 相机前向 × 上向（Z up）的简化水平分量；垂直分量沿世界 Z
+        viewer.target.x -= right.x * dx * scale; viewer.target.y -= right.y * dx * scale;
+        viewer.target.z += dy * scale;
+      }
+      pinch = { dist, mid };
+      draw3D();
+      return;
+    }
+    if (!down) return;
+    const dx = cur.x - prev.x, dy = cur.y - prev.y;
+    down.moved += Math.abs(dx) + Math.abs(dy);
+    viewer.az -= dx * 0.008;
+    viewer.el = Math.max(-0.35, Math.min(1.45, viewer.el + dy * 0.006));
+    draw3D();
+  });
+  const end = e => {
+    if (pointers.size === 1 && down && e.type === 'pointerup') {
+      const moved = down.moved + Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      if (moved < 8 && Date.now() - down.t < 700 && viewer && typeof viewer.onPick === 'function') {
+        const p = pick3DPart(e.clientX, e.clientY);
+        if (p) viewer.onPick(p);
+      }
+    }
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinch = null;
+    if (pointers.size === 0) down = null;
+  };
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+  canvas.addEventListener('wheel', e => {
+    if (!viewer) return; e.preventDefault();
+    viewer.radius = Math.max(viewer.minR, Math.min(viewer.maxR || 2000000, viewer.radius * (e.deltaY > 0 ? 1.12 : 0.9)));
+    draw3D();
+  }, { passive: false });
+  canvas.addEventListener('dblclick', () => reset3DView());
+}
 /* ---------- 工段反查 / 累计进度（v1.23.0） ---------- */
 function partAreaOfAdmin(p, fallback = '') {
   const map = (typeof window !== 'undefined' && window.PART_AREA_MAP) ? window.PART_AREA_MAP : null;
@@ -794,10 +896,10 @@ function renderCumulative() {
     </div>`).join('');
 }
 
-/* ---------- 3D 查看（审核 / 累计） ---------- */
+/* ---------- 3D 查看（审核 / 累计，v1.25.0） ---------- */
 function reviewGroups(rec) {
   const groups = new Map();
-  const ensure = a => { if (!groups.has(a)) groups.set(a, { candidate: new Set(), formal: new Set(), conflict: new Set() }); return groups.get(a); };
+  const ensure = a => { if (!groups.has(a)) groups.set(a, { candidate: new Set(), formal: new Set(), conflict: new Set(), conflictLabels: new Map() }); return groups.get(a); };
   const payload = rec.payload || {};
   const candAreaById = new Map();
   for (const p of (Array.isArray(payload.parts) ? payload.parts : [])) {
@@ -819,24 +921,121 @@ function reviewGroups(rec) {
   for (const c of (rec.conflicts || [])) {
     if (!c || c.type !== 'duplicate' || !c.key) continue;
     const key = String(c.key);
-    const area = partAreaOfAdmin({ id: key }) || candAreaById.get(key) || '';
+    // 先按本次提交里该件的 areaId 归属（跨工段有同名 id 碰撞时不能查全局映射，否则会跑到别的工段）
+    const area = candAreaById.get(key) || partAreaOfAdmin({ id: key }) || '';
     if (!area) continue;
-    ensure(area).conflict.add(key);
+    const g = ensure(area); g.conflict.add(key);
+    g.conflictLabels.set(key, `${c.mark || key}${c.spec ? ' ' + c.spec : ''}${c.date ? '（与 ' + c.date + ' 正式版重复）' : ''}`);
   }
   return groups;
 }
 
+function viewerStatusOf(id) {
+  if (!viewer) return { key: 'rest', label: '未装', color: '#8ea7c4' };
+  const opt = viewer.opt, sid = String(id);
+  if (opt.conflictIds && opt.conflictIds.has(sid)) return { key: 'conflict', label: '冲突 / 重复', color: '#e74c3c' };
+  if (opt.candidateIds && opt.candidateIds.has(sid)) return { key: 'today', label: opt.mode === 'review' ? '本次提交' : '已装', color: '#f2c744' };
+  if (opt.formalIds && opt.formalIds.has(sid)) return { key: 'formal', label: opt.mode === 'review' ? '当前正式版' : '已装', color: '#2fbf71' };
+  return { key: 'rest', label: '未装', color: '#8ea7c4' };
+}
+function hide3DDetail() { const d = $('#org3dDetail'); if (d) { d.hidden = true; d.innerHTML = ''; } }
+function show3DPartDetail(p) {
+  const d = $('#org3dDetail'); if (!d || !viewer) return;
+  const st = viewerStatusOf(p.id); const id = String(p.id);
+  const kind = ({ column: '钢柱', beam: '钢梁', plate: '连接板', angle: '角钢', brace: '支撑', bolt: '螺栓' }[p.kind] || p.kind || '构件');
+  const conflictNote = st.key === 'conflict' ? (viewer.opt.conflictLabels && viewer.opt.conflictLabels.get(id)) : '';
+  d.innerHTML = `<div class="org3d-detail-head"><b>${esc(p.mark || id)}</b><span class="org3d-badge ${esc(st.key)}">${esc(st.label)}</span><button type="button" class="org3d-detail-x" data-3d-close-detail>×</button></div>
+    <div class="org3d-detail-meta">编号 ${esc(id)} · ${esc(kind)}${p.spec ? ' · ' + esc(p.spec) : ''}${p.len ? ' · 长 ' + esc(p.len) : ''} · ${esc(p.areaId || (viewer && viewer.opt.area) || '')}</div>
+    ${st.key === 'conflict' && conflictNote ? `<div class="org3d-detail-conflict">⚠ ${esc(conflictNote)}</div>` : ''}
+    <div class="org3d-detail-actions"><button type="button" class="btn mini" data-3d-locate="${esc(id)}">定位此件</button></div>`;
+  d.hidden = false;
+}
+function apply3DFilter(mode) {
+  if (!viewer) return;
+  viewer.filter = mode || 'all';
+  const f = viewer.filter;
+  for (const kind of ['today', 'formal']) {
+    const show = f === 'all' || f === kind;
+    for (const o of viewer.highlights[kind]) o.group.visible = show;
+  }
+  // 冲突件永远保持标记；只看冲突时隐藏其它高亮
+  for (const o of viewer.highlights.conflict) o.group.visible = true;
+  $$('#org3dFilters [data-3d-filter]').forEach(b => b.classList.toggle('active', b.getAttribute('data-3d-filter') === f));
+}
+function reset3DView() {
+  if (!viewer || !viewer.home) return;
+  viewer.target.copy(viewer.home.target); viewer.radius = viewer.home.radius;
+  viewer.az = viewer.home.az; viewer.el = viewer.home.el; draw3D();
+}
+function focus3DPart(id, flash) {
+  if (!viewer) return; const p = viewer.md.byId.get(String(id)); if (!p || !Array.isArray(p.bbox)) return;
+  const b = p.bbox.map(Number); if (!b.every(Number.isFinite)) return;
+  const TH = window.THREE;
+  viewer.target.set((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2);
+  const span = Math.max(b[3] - b[0], b[4] - b[1], b[5] - b[2], 400);
+  viewer.radius = Math.max(span * 3.0, 700);
+  draw3D();
+  show3DPartDetail(p);
+  if (flash) {
+    const all = [...viewer.highlights.today, ...viewer.highlights.formal, ...viewer.highlights.conflict];
+    const targets = all.filter(o => o.partId === String(id));
+    if (targets.length) {
+      if (viewer._flashTimer) clearInterval(viewer._flashTimer);
+      let tick = 0;
+      viewer._flashTimer = setInterval(() => {
+        tick++;
+        for (const o of targets) { const op = (tick % 2 ? 0.95 : 0.15); o.mesh.material.opacity = o.kind === 'conflict' ? op : Math.min(op, 0.55); }
+        draw3D();
+        if (tick >= 8) { clearInterval(viewer._flashTimer); viewer._flashTimer = null; for (const o of targets) o.mesh.material.opacity = o.baseOpacity; draw3D(); }
+      }, 220);
+    }
+  }
+}
+
 async function open3DScene(opt) {
   const overlay = $('#org3dOverlay'); overlay.hidden = false;
-  $('#org3dTitle').textContent = opt.title || '3D 查看';
-  $('#org3dLegend').textContent = opt.legend || '';
+  const mode = opt.mode || 'review';
+  $('#org3dTitle').textContent = opt.title || `3D 选件 · ${opt.area}`;
+  const noteEl = $('#org3dNote');
+  if (noteEl) { noteEl.textContent = opt.note || ''; noteEl.hidden = !opt.note; }
+  const legendEl = $('#org3dLegend');
+  const conflictN = (opt.conflictIds && opt.conflictIds.size) || 0;
+  const todayN = (opt.candidateIds && opt.candidateIds.size) || 0;
+  const formalN = (opt.formalIds && opt.formalIds.size) || 0;
+  if (mode === 'review') {
+    legendEl.innerHTML = `<span class="lg"><i style="background:#2fbf71"></i>当前正式版 ${formalN}</span><span class="lg"><i style="background:#f2c744"></i>本次提交 ${todayN}</span><span class="lg"><i style="background:#e74c3c"></i>冲突 ${conflictN}</span>`;
+  } else {
+    legendEl.innerHTML = `<span class="lg"><i style="background:#2fbf71"></i>已装 ${formalN}</span><span class="lg"><i style="background:#b7c6da"></i>未装 ${opt.restCount == null ? '' : opt.restCount}</span>`;
+  }
   $('#org3dFoot').textContent = '模型加载中…';
+  hide3DDetail();
   const chipsEl = $('#org3dAreas');
   const chips = opt.chips || [];
   if (chips.length > 1) {
     chipsEl.hidden = false;
     chipsEl.innerHTML = chips.map(a => `<button type="button" class="org3d-chip${a === opt.area ? ' active' : ''}" data-3d-area="${esc(a)}">${esc(a)}</button>`).join('');
   } else { chipsEl.hidden = true; chipsEl.innerHTML = ''; }
+  // 筛选按钮
+  const filtersEl = $('#org3dFilters');
+  const restN = opt.restCount == null ? 0 : opt.restCount;
+  if (mode === 'review') {
+    filtersEl.innerHTML = [['all', '全部'], ['today', `本次提交 ${todayN}`], ['formal', `正式版 ${formalN}`], ['conflict', `冲突 ${conflictN}`], ['rest', '未装']]
+      .map(([k, t]) => `<button type="button" class="org3d-filter${k === 'all' ? ' active' : ''}" data-3d-filter="${k}">${esc(t)}</button>`).join('');
+  } else {
+    filtersEl.innerHTML = [['all', '全部'], ['formal', `已装 ${formalN}`], ['rest', '未装']]
+      .map(([k, t]) => `<button type="button" class="org3d-filter${k === 'all' ? ' active' : ''}" data-3d-filter="${k}">${esc(t)}</button>`).join('');
+  }
+  // 冲突条：把每个冲突件列出来，点击定位 + 闪烁
+  const cEl = $('#org3dConflicts');
+  const cIds = [...((opt.conflictIds) || new Set())];
+  if (mode === 'review' && cIds.length) {
+    cEl.hidden = false;
+    cEl.innerHTML = `<span class="org3d-conflicts-title">⚠ 冲突件 ${cIds.length}：</span>` + cIds.map(id => {
+      const p = opt.byId && opt.byId.get(String(id));
+      const txt = (opt.conflictLabels && opt.conflictLabels.get(String(id))) || (p ? `${p.mark || id}${p.spec ? ' ' + p.spec : ''}` : id);
+      return `<button type="button" class="org3d-conflict-chip" data-3d-conflict="${esc(id)}">${esc(txt)} · 定位</button>`;
+    }).join('');
+  } else { cEl.hidden = true; cEl.innerHTML = ''; }
   state.cur3D = opt.context || null;
   const canvas = $('#org3dCanvas');
   const TH = window.THREE;
@@ -845,7 +1044,7 @@ async function open3DScene(opt) {
     const md = await loadModelData(opt.area);
     if (!md) throw new Error('该工段的 3D 模型文件不存在（未上传模型包）');
     const byId = md.byId, glb = md.glb;
-    if (viewer) { try { viewer.renderer.dispose(); } catch (e) {} viewer = null; }
+    disposeViewer();
     const renderer = new TH.WebGLRenderer({ canvas, antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     const scene = new TH.Scene(); scene.background = new TH.Color(0xe9eef5);
@@ -855,45 +1054,49 @@ async function open3DScene(opt) {
     geo.setAttribute('position', new TH.BufferAttribute(glb.positions, 3));
     geo.setIndex(new TH.BufferAttribute(glb.indices, 1));
     geo.computeVertexNormals();
-    scene.add(new TH.Mesh(geo, new TH.MeshLambertMaterial({ color: 0x8ea7c4 })));
+    scene.add(new TH.Mesh(geo, new TH.MeshLambertMaterial({ color: 0xb7c6da })));
     const candidateIds = opt.candidateIds || new Set();
     const formalIds = opt.formalIds || new Set();
     const conflictIds = opt.conflictIds || new Set();
-    const totalHighlight = candidateIds.size + formalIds.size + conflictIds.size;
-    const withEdges = totalHighlight <= 180;
+    const totalBoxes = candidateIds.size + formalIds.size + conflictIds.size;
+    const withEdges = totalBoxes <= 400;
+    const highlights = { today: [], formal: [], conflict: [] };
     let minB = [Infinity, Infinity, Infinity], maxB = [-Infinity, -Infinity, -Infinity]; let anyBox = false;
     const grow = b => { if (!b) return; anyBox = true; for (let i = 0; i < 3; i++) { minB[i] = Math.min(minB[i], b[i]); maxB[i] = Math.max(maxB[i], b[i + 3]); } };
-    const conflictBoxSet = new Set();
-    for (const id of formalIds) {
-      if (candidateIds.has(id) || conflictIds.has(id)) continue;
-      const p = byId.get(id); if (!p) continue;
-      const box = addBox(TH, scene, p.bbox, 0x2fbf71, 0.3, withEdges); if (box) grow(p.bbox);
-    }
     for (const id of conflictIds) {
-      if (conflictBoxSet.has(id)) continue; conflictBoxSet.add(id);
-      const p = byId.get(id); if (!p) continue;
-      addBox(TH, scene, p.bbox, 0xe74c3c, 0.55, withEdges); grow(p.bbox);
+      const p = byId.get(String(id)); if (!p) continue;
+      const label = (opt.conflictLabels && opt.conflictLabels.get(String(id))) || `${p.mark || '冲突'} ${p.spec || ''}`.trim();
+      const o = addBox(TH, scene, p.bbox, 0xe74c3c, 0.62, true, { partId: id, kind: 'conflict', label: label.slice(0, 14) });
+      if (o) { highlights.conflict.push(o); grow(p.bbox); }
+    }
+    for (const id of formalIds) {
+      if (conflictIds.has(id) || candidateIds.has(id)) continue;
+      const p = byId.get(String(id)); if (!p) continue;
+      const o = addBox(TH, scene, p.bbox, 0x2fbf71, 0.3, withEdges, { partId: id, kind: 'formal' });
+      if (o) { highlights.formal.push(o); grow(p.bbox); }
     }
     for (const id of candidateIds) {
       if (conflictIds.has(id)) continue;
-      const p = byId.get(id); if (!p) continue;
-      addBox(TH, scene, p.bbox, 0xf2c744, 0.48, withEdges); grow(p.bbox);
+      const p = byId.get(String(id)); if (!p) continue;
+      const o = addBox(TH, scene, p.bbox, 0xf2c744, 0.45, withEdges, { partId: id, kind: 'today' });
+      if (o) { highlights.today.push(o); grow(p.bbox); }
     }
     let sceneMin = [Infinity, Infinity, Infinity], sceneMax = [-Infinity, -Infinity, -Infinity];
     for (let i = 0; i < glb.positions.length; i += 3) for (let k = 0; k < 3; k++) { sceneMin[k] = Math.min(sceneMin[k], glb.positions[i + k]); sceneMax[k] = Math.max(sceneMax[k], glb.positions[i + k]); }
-    const useMin = anyBox ? minB : sceneMin, useMax = anyBox ? maxB : sceneMax;
     const target = new TH.Vector3((sceneMin[0] + sceneMax[0]) / 2, (sceneMin[1] + sceneMax[1]) / 2, (sceneMin[2] + sceneMax[2]) / 2);
-    if (anyBox) {
-      const c = new TH.Vector3((useMin[0] + useMax[0]) / 2, (useMin[1] + useMax[1]) / 2, (useMin[2] + useMax[2]) / 2);
-      target.copy(c);
-    }
+    if (anyBox) target.set((minB[0] + maxB[0]) / 2, (minB[1] + maxB[1]) / 2, (minB[2] + maxB[2]) / 2);
     const span = Math.max(sceneMax[0] - sceneMin[0], sceneMax[1] - sceneMin[1], sceneMax[2] - sceneMin[2]) || 10000;
-    let focusSpan = anyBox ? Math.max(useMax[0] - useMin[0], useMax[1] - useMin[1], useMax[2] - useMin[2]) : span;
-    focusSpan = Math.max(focusSpan, 600);
+    let focusSpan = anyBox ? Math.max(maxB[0] - minB[0], maxB[1] - minB[1], maxB[2] - minB[2]) : span;
+    focusSpan = Math.max(focusSpan, 800);
+    const homeRadius = Math.max(focusSpan * 1.65, 1400);
     const camera = new TH.PerspectiveCamera(45, 1, 10, 3000000);
-    viewer = { canvas, renderer, scene, camera, target, az: -0.85, el: 0.62, radius: Math.max(focusSpan * 1.6, 1200), minR: 300 };
-    if (opt.foot) $('#org3dFoot').textContent = opt.foot;
-    else $('#org3dFoot').textContent = `本次提交 ${candidateIds.size} 件 · 当前正式版 ${formalIds.size} 件 · 冲突 ${conflictIds.size} 件；拖动旋转，滚轮缩放。`;
+    viewer = {
+      canvas, renderer, scene, camera, target, az: -0.85, el: 0.62, radius: homeRadius, minR: 250, maxR: span * 8,
+      md, opt, highlights, conflictLabels: opt.conflictLabels || new Map(), filter: 'all',
+      home: { target: target.clone(), radius: homeRadius, az: -0.85, el: 0.62 }, onPick: null
+    };
+    viewer.onPick = p => show3DPartDetail(p);
+    $('#org3dFoot').textContent = opt.foot || '';
     draw3D();
   } catch (e) {
     $('#org3dFoot').textContent = '3D 模型加载失败：' + (e.message || e);
@@ -908,17 +1111,24 @@ async function openReview3D(rec, areaOverride = '') {
     toast(hasParts ? '这条日报的选件无法对应到任何工段模型，无法定位 3D' : '这条日报没有 3D 选件记录，只能看文字内容');
     return;
   }
-  const sorted = [...groups.keys()].sort((a, b) => groups.get(b).candidate.size - groups.get(a).candidate.size);
+  const sorted = [...groups.keys()].sort((a, b) => groups.get(b).candidate.size + groups.get(b).conflict.size - (groups.get(a).candidate.size + groups.get(a).conflict.size));
   const area = (areaOverride && groups.has(areaOverride)) ? areaOverride : sorted[0];
   const g = groups.get(area);
+  const md = await loadModelData(area);
+  const totalParts = md ? (md.partsJson.parts || []).length : 0;
+  const prominent = new Set([...g.candidate, ...g.formal, ...g.conflict]);
+  const restCount = totalParts ? Math.max(0, totalParts - prominent.size) : 0;
   const chipNote = groups.size > 1 ? `共 ${groups.size} 个工段，可在上方切换；` : '';
   await open3DScene({
     area,
-    title: `3D 审核查看 · ${rec.date} · ${rec.teamName || rec.teamCode}`,
-    legend: '黄=本次提交 · 绿=当前正式版 · 红=冲突/重复',
+    mode: 'review',
+    title: `3D 选件 · ${area}`,
+    note: `${rec.date} 审核`,
+    legend: '',
     candidateIds: g.candidate, formalIds: g.formal, conflictIds: g.conflict,
-    chips: sorted,
-    foot: `当前 ${area}：本次提交 ${g.candidate.size} 件 · 当前正式版 ${g.formal.size} 件 · 冲突 ${g.conflict.size} 件；${chipNote}拖动旋转，滚轮缩放。`,
+    conflictLabels: g.conflictLabels,
+    chips: sorted, restCount,
+    foot: `${rec.date} · ${rec.teamName || rec.teamCode} · ${statusLabel(rec.status)}；黄=本次提交、绿=当前正式版、红=冲突/重复；${chipNote}拖动旋转，滚轮/双指缩放，点击构件看详情。`,
     context: { kind: 'review', rec }
   });
 }
@@ -931,15 +1141,94 @@ async function openCumulative3D(projectCode, areaOverride = '') {
   if (!areas.length) { toast('该项目暂无可用的 3D 模型'); return; }
   const a = areas.find(x => x.id === areaOverride) || areas[0];
   const installed = state.cum.installedByArea[a.id] || new Set();
+  const md = await loadModelData(a.id);
+  const restCount = Math.max(0, a.totalParts - installed.size);
   await open3DScene({
     area: a.id,
+    mode: 'cum',
     title: `3D 累计已装 · ${projectCode} · ${a.id}`,
-    legend: '绿=已装（正式版日报累计）· 灰=未装',
+    note: `${a.pct.toFixed(1)}%`,
+    legend: '',
     candidateIds: new Set(), formalIds: installed, conflictIds: new Set(),
-    chips: areas.map(x => x.id),
-    foot: `已装 ${a.installedCount}/${a.totalParts} 件 · ${a.doneTon.toFixed(2)} / ${a.planTon.toFixed(2)} t（${a.pct.toFixed(1)}%）；拖动旋转，滚轮缩放。`,
+    chips: areas.map(x => x.id), restCount,
+    foot: `已装 ${a.installedCount}/${a.totalParts} 件 · ${a.doneTon.toFixed(2)} / ${a.planTon.toFixed(2)} t（${a.pct.toFixed(1)}%）；拖动旋转，滚轮/双指缩放，点击构件看详情。`,
     context: { kind: 'cum', project: projectCode }
   });
+}
+
+/* ---------- 管理端版本检查与更新提示 ---------- */
+let orgUpdateRemote = '';
+function verNum(v) { const m = String(v || '').replace(/^v/i, '').split('.').map(x => parseInt(x, 10) || 0); return (m[0] || 0) * 1000000 + (m[1] || 0) * 1000 + (m[2] || 0); }
+function showOrgUpdateBar(remote) {
+  const bar = $('#orgUpdateBar'); if (!bar) return;
+  orgUpdateRemote = remote || '';
+  $('#orgUpdateText').textContent = `发现新版本 ${remote}（当前 ${ADMIN_VERSION}）`;
+  bar.hidden = false;
+}
+function hideOrgUpdateBar() { const bar = $('#orgUpdateBar'); if (bar) bar.hidden = true; }
+async function checkOrgUpdate(manual = false) {
+  const st = $('#orgUpdateStatus');
+  if (manual && st) st.textContent = '正在检查更新…';
+  try {
+    const res = await fetch(`./version.json?_=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error('无法读取版本信息');
+    const j = await res.json();
+    const remote = String(j.version || '').trim();
+    if (!remote) throw new Error('版本号为空');
+    if (verNum(remote) > verNum(ADMIN_VERSION)) {
+      if (manual && st) st.textContent = `发现新版本 ${remote}`;
+      showOrgUpdateBar(remote);
+      return { hasUpdate: true, version: remote };
+    }
+    hideOrgUpdateBar();
+    if (manual && st) st.textContent = `已是最新版本 ${ADMIN_VERSION}`;
+    if (manual) toast('已是最新版本');
+    return { hasUpdate: false, version: remote };
+  } catch (e) {
+    if (manual && st) st.textContent = '检查更新失败：' + (e.message || e);
+    if (manual) toast('检查更新失败，请检查网络后重试');
+    return { hasUpdate: false, error: String(e) };
+  }
+}
+async function applyOrgUpdate() {
+  toast('正在更新到新版本…');
+  try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      for (const reg of regs) {
+        try { if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (e) {}
+        try { await reg.update(); } catch (e) {}
+      }
+    }
+  } catch (e) {}
+  try {
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      for (const k of keys) {
+        if (String(k).startsWith('workload-') && !String(k).startsWith('workload-models-')) await caches.delete(k);
+      }
+    }
+  } catch (e) {}
+  try {
+    const url = new URL(location.href);
+    url.searchParams.set('_v', String(Date.now()));
+    location.replace(url.toString());
+  } catch (e) { location.reload(); }
+}
+function initOrgUpdate() {
+  const vEl = $('#orgSetVersion'); if (vEl) vEl.textContent = ADMIN_VERSION;
+  try {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(reg => { try { reg.update(); } catch (e) {} }).catch(() => {});
+    }
+  } catch (e) {}
+  const run = () => { checkOrgUpdate(false).catch(() => {}); };
+  setTimeout(run, 600);
+  window.addEventListener('focus', run);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) run(); });
+  window.addEventListener('online', run);
+  let last = 0;
+  setInterval(() => { const now = Date.now(); if (!document.hidden && now - last > 600000) { last = now; run(); } }, 60000);
 }
 
 /* ---------- 设置 ---------- */
@@ -1010,8 +1299,24 @@ function bindEvents() {
   $('#orgRecRefreshBtn').onclick = () => loadRecords();
   // 设置
   $('#orgPassSaveBtn').onclick = changeOrgPassword;
-  // 3D
+  $('#orgCheckUpdateBtn').onclick = () => { checkOrgUpdate(true); };
+  $('#orgUpdateNow').onclick = applyOrgUpdate;
+  $('#orgUpdateLater').onclick = hideOrgUpdateBar;
+  // 3D 选件式查看
   $('#org3dCloseBtn').onclick = close3D;
+  $('#org3dReset').onclick = reset3DView;
+  $('#org3dZoomIn').onclick = () => { if (viewer) { viewer.radius = Math.max(viewer.minR, viewer.radius * 0.82); draw3D(); } };
+  $('#org3dZoomOut').onclick = () => { if (viewer) { viewer.radius = Math.min(viewer.maxR || 2000000, viewer.radius * 1.22); draw3D(); } };
+  $('#org3dFilters').addEventListener('click', e => {
+    const b = e.target.closest('[data-3d-filter]'); if (!b) return; apply3DFilter(b.getAttribute('data-3d-filter') || 'all');
+  });
+  $('#org3dConflicts').addEventListener('click', e => {
+    const b = e.target.closest('[data-3d-conflict]'); if (!b) return; focus3DPart(b.getAttribute('data-3d-conflict'), true);
+  });
+  $('#org3dDetail').addEventListener('click', e => {
+    if (e.target.closest('[data-3d-close-detail]')) { hide3DDetail(); return; }
+    const b = e.target.closest('[data-3d-locate]'); if (!b) return; focus3DPart(b.getAttribute('data-3d-locate'), true);
+  });
   $('#org3dAreas').addEventListener('click', e => {
     const b = e.target.closest('[data-3d-area]'); if (!b || !state.cur3D) return;
     const area = b.getAttribute('data-3d-area') || b.dataset.area;
@@ -1042,3 +1347,4 @@ async function init() {
   orgLogoutLocal();
 }
 init();
+initOrgUpdate();
