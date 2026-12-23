@@ -1,0 +1,29 @@
+{
+ "area": "PR-05-M2",
+ "name": "PR-05-M2 钢结构",
+ "version": "20261223",
+ "generated": "2026-12-23T15:48:21",
+ "partsCount": 1262,
+ "files": [
+  {
+   "url": "./parts.json",
+   "size": 546782,
+   "sha256": "114defa4f9760ae152d596209558e3be66c37edf0c4bf707dd9e83d0d3a12a1b"
+  },
+  {
+   "url": "./links.json",
+   "size": 292503,
+   "sha256": "cba63b83e0c373cdfc11dc7f85a7fefb67226a5934435dcfe3eb4a17d7eb49ea"
+  },
+  {
+   "url": "./model.glb",
+   "size": 2999072,
+   "sha256": "0cd793276bb2988e34658d2336b2331df1d5c3051a86f8b5c978cadb77793e87"
+  },
+  {
+   "url": "./bom.json",
+   "size": 25865,
+   "sha256": "da3ce5683d4871e82844faa1aa12e51483caac9af886ca06c8d7c1dfa3c25780"
+  }
+ ]
+}

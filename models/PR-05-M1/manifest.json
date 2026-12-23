@@ -1,0 +1,29 @@
+{
+ "area": "PR-05-M1",
+ "name": "PR-05-M1 钢结构",
+ "version": "20261223",
+ "generated": "2026-12-23T15:48:20",
+ "partsCount": 1503,
+ "files": [
+  {
+   "url": "./parts.json",
+   "size": 643551,
+   "sha256": "8b20f865b61f958bc794c5653c0c132db9a2b65545b73885eb243095050e1186"
+  },
+  {
+   "url": "./links.json",
+   "size": 391256,
+   "sha256": "5000cb018f476df5017c3d8ddbe69d57520316c31ee5874ecb63cae7a55f47cf"
+  },
+  {
+   "url": "./model.glb",
+   "size": 3393584,
+   "sha256": "0a9adb2d5ec08e45d4dce0e221749f7a1ca8bf69a0f8c9b3b383d8a8d5d37373"
+  },
+  {
+   "url": "./bom.json",
+   "size": 37594,
+   "sha256": "7d0d7f93bced5b018130d94383ceae8713441adda2868ac2100f7101598c3af5"
+  }
+ ]
+}

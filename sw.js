@@ -1,4 +1,4 @@
-const VERSION = 'v1.26.0';
+const VERSION = 'v1.27.0';
 const CACHE = 'workload-' + VERSION;
 
 const ASSETS = [

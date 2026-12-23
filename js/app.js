@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.26.0';
+const APP_VERSION = 'v1.27.0';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
@@ -17,6 +17,8 @@ const MODEL_GRID_LAYOUTS = {
   'PR-12-M3': { nums: [['13', 0], ['14', 6000], ['15', 12000], ['16', 18000], ['17', 24000], ['18', 30000], ['19', 36000]], lets: [['A', 0], ['B', 3800], ['C', 9800]] },
   'PR-12-M4': { nums: [['20', 0], ['21', 6000], ['22', 12000], ['23', 18000], ['24', 24000], ['25', 30000], ['26', 36000], ['27', 42000]], lets: [['A', 0], ['B', 6000], ['C', 10410], ['D', 13010]] },
   'PR-12-M5': { nums: [['28', 0], ['29', 6000], ['30', 12000], ['31', 18000], ['32', 24000], ['33', 30000], ['34', 36000]], lets: [['A', -30000], ['B', -24000]] },  'PR-09-M4': { nums: [['25', 0], ['26', 6000], ['27', 12000], ['28', 18000], ['29', 24000], ['30', 30000], ['31', 35000]], lets: [['9A', 0], ['9B', 6000]] },
+  'PR-05-M1': { swap: true, nums: [['1/R05', 0], ['2/R05', 6000], ['3/R05', 12000], ['4/R05', 27000], ['5/R05', 31500]], lets: [['5A', 0], ['5B', 6000]] },
+  'PR-05-M2': { swap: true, nums: [['6/R05', 0], ['7/R05', 6000], ['8/R05', 12000], ['9/R05', 18000], ['10/R05', 24000], ['11/R05', 30000], ['12/R05', 36000], ['13/R05', 42000]], lets: [['1/5A', 0], ['5A', 11000], ['5B', 17000]] },
 };
 const OLD_DEFAULT_TEMPLATE = `【{team}队施工日报】{date}
 一、人工：{labor}
@@ -110,7 +112,9 @@ const MODEL_GRID_AXES = {
   'PR-12-M2': { nums: ['05', '06', '07', '08', '09', '10', '11', '12'], letters: ['A', 'B'] },
   'PR-12-M3': { nums: ['13', '14', '15', '16', '17', '18', '19'], letters: ['A', 'B', 'C'] },
   'PR-12-M4': { nums: ['21', '22', '23', '24', '25', '26', '27'], letters: ['A', 'B', 'C', 'D'] },
-  'PR-12-M5': { nums: ['28', '29', '30', '31', '32', '33', '34'], letters: ['A', 'B'] }  ,'PR-09-M4': { nums: ['25', '26', '27', '28', '29', '30', '31'], letters: ['9A', '9B'] }
+  'PR-12-M5': { nums: ['28', '29', '30', '31', '32', '33', '34'], letters: ['A', 'B'] }  ,'PR-09-M4': { nums: ['25', '26', '27', '28', '29', '30', '31'], letters: ['9A', '9B'] },
+  'PR-05-M1': { nums: ['1/R05', '2/R05', '3/R05', '4/R05', '5/R05'], letters: ['5A', '5B'] },
+  'PR-05-M2': { nums: ['6/R05', '7/R05', '8/R05', '9/R05', '10/R05', '11/R05', '12/R05', '13/R05'], letters: ['1/5A', '5A', '5B'] }
 };
 
 // v1.21.0：项目/模型配置化。models/projects.json 是唯一配置来源，这里内置一份兜底，离线/加载失败时照常可用。
@@ -128,6 +132,12 @@ const BUILTIN_PROJECTS = {
     areas: ['PR-09-M4'], defaultArea: 'PR-09-M4', areaPresets: ['PR-09-M4'],
     gridLayouts: { 'PR-09-M4': MODEL_GRID_LAYOUTS['PR-09-M4'] },
     gridAxes: { 'PR-09-M4': MODEL_GRID_AXES['PR-09-M4'] }
+  },
+  'PR-05': {
+    name: 'PR-05 管廊', use3d: true,
+    areas: ['PR-05-M1', 'PR-05-M2'], defaultArea: 'PR-05-M1', areaPresets: ['PR-05-M1', 'PR-05-M2'],
+    gridLayouts: { 'PR-05-M1': MODEL_GRID_LAYOUTS['PR-05-M1'], 'PR-05-M2': MODEL_GRID_LAYOUTS['PR-05-M2'] },
+    gridAxes: { 'PR-05-M1': MODEL_GRID_AXES['PR-05-M1'], 'PR-05-M2': MODEL_GRID_AXES['PR-05-M2'] }
   }
 };
 let PROJECTS_CFG = JSON.parse(JSON.stringify(BUILTIN_PROJECTS));
@@ -5785,8 +5795,9 @@ async function loadModelForView() {
 }
 
 function modelGridData(parts, areaId) {
-  // 地面轴网：优先按安装图 PDF 的轴网坐标（MODEL_GRID_LAYOUTS）；
-  // 没有配置的工段再从柱的轴线文字反推（A/B/C... 为 X 向轴线，05/06... 为 Y 向轴线）。
+  // 地面轴网：优先按安装图 PDF 的轴网坐标（MODEL_GRID_LAYOUTS / models/projects.json）；
+  // 默认 nums 为横向线（y 坐标）、lets 为纵向线（x 坐标）；
+  // 若工段的 layout 带 swap:true（如 PR-05-M1/M2），则 nums 为纵向线（x 坐标）、lets 为横向线（y 坐标）。
   const pList = parts || [];
   let minZ = Infinity;
   for (const p of pList) {
@@ -5797,10 +5808,11 @@ function modelGridData(parts, areaId) {
   }
   const areaKey = String(areaId || (typeof mv !== 'undefined' && mv ? mv.areaId : '') || '').trim();
   const layout = projectGridLayouts(currentProjectKey())[areaKey];
+  const swap = !!(layout && layout.swap);
   let nums, lets;
-  if (layout && layout.nums.length && layout.lets.length) {
+  if (layout && Array.isArray(layout.nums) && layout.nums.length && Array.isArray(layout.lets) && layout.lets.length) {
     nums = layout.nums.map(([label, pos]) => ({ label: String(label), pos: Number(pos) }))
-      .sort((a, b) => Number(a.label) - Number(b.label));
+      .sort((a, b) => swap ? a.pos - b.pos : Number(a.label) - Number(b.label));
     lets = layout.lets.map(([label, pos]) => ({ label: String(label), pos: Number(pos) }))
       .sort((a, b) => a.pos - b.pos);
   } else {
@@ -5832,21 +5844,34 @@ function modelGridData(parts, areaId) {
     lets = [...letVals.entries()].map(([label, vals]) => ({ label, pos: med(vals) }))
       .sort((a, b) => a.pos - b.pos);
   }
-  const minX = Math.min(...lets.map(o => o.pos)), maxX = Math.max(...lets.map(o => o.pos));
-  const minY = Math.min(...nums.map(o => o.pos)), maxY = Math.max(...nums.map(o => o.pos));
-  const span = Math.max(maxX - minX, maxY - minY, 3000);
+  const nMin = Math.min(...nums.map(o => o.pos)), nMax = Math.max(...nums.map(o => o.pos));
+  const lMin = Math.min(...lets.map(o => o.pos)), lMax = Math.max(...lets.map(o => o.pos));
+  const minX = swap ? nMin : lMin, maxX = swap ? nMax : lMax;
+  const minY = swap ? lMin : nMin, maxY = swap ? lMax : nMax;
+  const span = Math.max(nMax - nMin, lMax - lMin, 3000);
   const margin = Math.max(1200, Math.min(4000, span * 0.08));
   const labelOff = Math.max(450, margin * 0.35);
   const size = Math.max(650, Math.min(1600, span * 0.03));
   const z = (Number.isFinite(minZ) ? minZ : 0) - 10;
   const lines = [], labels = [];
-  for (const n of nums) {
-    lines.push({ kind: 'num', label: n.label, x1: minX - margin, y1: n.pos, x2: maxX + margin, y2: n.pos });
-    labels.push({ kind: 'num', text: n.label, x: minX - margin - labelOff, y: n.pos });
-  }
-  for (const l of lets) {
-    lines.push({ kind: 'let', label: l.label, x1: l.pos, y1: minY - margin, x2: l.pos, y2: maxY + margin });
-    labels.push({ kind: 'let', text: l.label, x: l.pos, y: minY - margin - labelOff });
+  if (swap) {
+    for (const n of nums) {
+      lines.push({ kind: 'num', label: n.label, x1: n.pos, y1: minY - margin, x2: n.pos, y2: maxY + margin });
+      labels.push({ kind: 'num', text: n.label, x: n.pos, y: minY - margin - labelOff });
+    }
+    for (const l of lets) {
+      lines.push({ kind: 'let', label: l.label, x1: minX - margin, y1: l.pos, x2: maxX + margin, y2: l.pos });
+      labels.push({ kind: 'let', text: l.label, x: minX - margin - labelOff, y: l.pos });
+    }
+  } else {
+    for (const n of nums) {
+      lines.push({ kind: 'num', label: n.label, x1: minX - margin, y1: n.pos, x2: maxX + margin, y2: n.pos });
+      labels.push({ kind: 'num', text: n.label, x: minX - margin - labelOff, y: n.pos });
+    }
+    for (const l of lets) {
+      lines.push({ kind: 'let', label: l.label, x1: l.pos, y1: minY - margin, x2: l.pos, y2: maxY + margin });
+      labels.push({ kind: 'let', text: l.label, x: l.pos, y: minY - margin - labelOff });
+    }
   }
   return { z, size, lines, labels, numCount: nums.length, letCount: lets.length };
 }
@@ -5865,10 +5890,12 @@ function modelGridLabelTexture(text) {
   ctx.strokeStyle = '#0f6b5c';
   ctx.stroke();
   ctx.fillStyle = '#17231f';
-  ctx.font = 'bold 52px "Arial", "Microsoft YaHei", sans-serif';
+  const txt = String(text || '');
+  const fs = txt.length >= 5 ? 25 : txt.length >= 4 ? 30 : txt.length === 3 ? 37 : 52;
+  ctx.font = 'bold ' + fs + 'px "Arial", "Microsoft YaHei", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(String(text || ''), 64, 66);
+  ctx.fillText(txt, 64, 66);
   const tex = new TH.CanvasTexture(cv);
   tex.minFilter = TH.LinearFilter;
   tex.magFilter = TH.LinearFilter;
