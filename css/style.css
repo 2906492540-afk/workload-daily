@@ -1428,3 +1428,27 @@ body.role-worker #moreBtn { display: none !important; }
 
 /* v1.22.0: [hidden] must beat .tab/.btn/.field display rules */
 [hidden] { display: none !important; }
+
+
+/* 3D 主件搜索 */
+.model-search-bar { position: relative; z-index: 10; flex: none; padding: 6px 10px; background: var(--card); border-bottom: 1px solid var(--line); }
+.model-search-bar[hidden], .model-search-panel[hidden], .model-search-clear[hidden], .model-search-more[hidden] { display: none !important; }
+.model-search-field { display: flex; align-items: center; gap: 4px; max-width: 620px; margin: 0 auto; }
+.model-search-input { flex: 1; min-width: 0; height: 42px; margin: 0; padding: 0 12px; font-size: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); }
+.model-search-input::-webkit-search-cancel-button { -webkit-appearance: none; }
+.model-search-clear { flex: none; width: 42px; height: 42px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); font-size: 22px; }
+.model-search-panel { position: absolute; top: calc(100% - 1px); left: 10px; right: 10px; max-width: 620px; margin: 0 auto; padding: 8px; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 0 0 12px 12px; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+.model-search-filters { display: flex; gap: 5px; flex-wrap: wrap; }
+.model-search-filters button, .model-search-more { min-height: 36px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); font-size: 13px; }
+.model-search-filters button[aria-pressed="true"] { background: var(--brand); border-color: var(--brand); color: white; }
+.model-search-count { padding: 6px 3px 3px; color: var(--muted); font-size: 12px; }
+.model-search-list { max-height: min(38vh, 340px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.model-search-item { display: flex; flex-direction: column; gap: 3px; width: 100%; min-height: 48px; padding: 7px 8px; border: 0; border-bottom: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--ink); text-align: left; }
+.model-search-item[aria-selected="true"], .model-search-item:active { background: var(--brand-soft); }
+.model-search-item-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; }
+.model-search-item-head b { color: var(--brand); overflow-wrap: anywhere; }
+.model-search-state { flex: none; color: var(--muted); font-size: 12px; }
+.model-search-item small { color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.model-search-empty { padding: 12px 4px; color: var(--muted); font-size: 13px; }
+.model-search-more { width: 100%; margin-top: 5px; }
+.model-page.review-mode .model-search-bar { display: none !important; }

@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.25.0';
+const APP_VERSION = 'v1.26.0';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
@@ -523,8 +523,8 @@ function migrateDb(d) {
       ? normalizeLabor(rec.labor)
       : legacyLaborFromManpower(rec.manpower || {});
     const works = (Array.isArray(rec.works) ? rec.works : []).map(migrateWork);
-    const workAreas = [...new Set(works.map(w => String(w.areaId || '').trim()).filter(Boolean))];
-    const legacyPartArea = (workAreas.length === 1 ? workAreas[0] : '') || String(settings.currentArea || '').trim() || DEFAULT_MODEL_AREA;
+    // 旧构件结合本条日报的工段和模型信息归属。
+    const legacyPartAreas = window.recordPartAreas({ parts: rec.parts, works });
     const out = {
       ...rec,
       plan: typeof rec.plan === 'string' ? rec.plan : '',
@@ -535,7 +535,7 @@ function migrateDb(d) {
       tasks: (Array.isArray(rec.tasks) ? rec.tasks : []).map(normalizeTask),
       areaStatus: Object.assign({}, rec.areaStatus && typeof rec.areaStatus === 'object' ? rec.areaStatus : {}),
       works,
-      parts: normalizeParts(rec.parts, legacyPartArea),
+      parts: normalizeParts(rec.parts, legacyPartAreas),
       ignored: normalizeIgnored(rec.ignored),
       manualIssues: normalizeManualIssues(rec.manualIssues)
     };
@@ -1047,7 +1047,7 @@ function recordToForm(rec) {
       const codes = area ? selectedEntries(area, w.codes || []).flatMap(e => Array(e.count).fill(e.it.code)) : [];
       return { areaId: w.areaId || '', desc: w.desc || '', codes };
     }),
-    parts: normalizeParts(rec.parts),
+    parts: normalizeParts(rec.parts, window.recordPartAreas(rec)),
     ignored: normalizeIgnored(rec.ignored),
     manualIssues: normalizeManualIssues(rec.manualIssues)
   };
@@ -1326,6 +1326,7 @@ function savingDraftNow() {
   f.updatedAt = Date.now();
   db.drafts[f.date] = f;
   saveDb();
+  renderCloudSyncDetails();
   state.dirty = false;
   updateLastSaved();
 }
@@ -2236,7 +2237,7 @@ function formToRecord() {
     tasks,
     areaStatus,
     works,
-    parts: normalizeParts(f.parts),
+    parts: normalizeParts(f.parts, window.recordPartAreas(f)),
     ignored: normalizeIgnored(f.ignored),
     manualIssues: normalizeManualIssues(f.manualIssues),
     createdAt: existing ? (existing.createdAt || now) : now,
@@ -3963,19 +3964,13 @@ function modelFileUrl(areaId, file, version) {
   return `./models/${encodeURIComponent(areaId)}/${String(file).replace(/^\.\//, '')}?v=${encodeURIComponent(version)}`;
 }
 
-function partAreaFromMap(id) {
-  const map = (typeof window !== 'undefined' && window.PART_AREA_MAP) ? window.PART_AREA_MAP : null;
-  return (map && map[String(id || '')]) ? String(map[String(id || '')]) : '';
-}
-
-function normalizePart(p, defaultAreaId = '') {
+function normalizePart(p, recordAreas = []) {
   if (!p || typeof p !== 'object') return null;
   const id = String(p.id || '').trim();
   if (!id) return null;
   const out = {
     id,
-    // v1.23.0: 旧版记录没有 areaId 时按构件 id 反查所属工段，避免历史已装被算到别的工段/丢掉
-    areaId: String(p.areaId || partAreaFromMap(id) || defaultAreaId || '').trim(),
+    areaId: window.resolvePartArea(p, recordAreas),
     mark: String(p.mark || '').trim(),
     kind: String(p.kind || 'part').trim(),
     spec: String(p.spec || '').trim(),
@@ -3992,16 +3987,18 @@ function normalizePart(p, defaultAreaId = '') {
   return out;
 }
 
-function normalizeParts(list, defaultAreaId = '') {
+function normalizeParts(list, recordAreas = []) {
   if (!Array.isArray(list)) return [];
   const seen = new Set();
   const out = [];
   for (const raw of list) {
-    const p = normalizePart(raw, defaultAreaId);
+    const p = normalizePart(raw, recordAreas);
     if (!p) continue;
-    const key = p.areaId + '\u0000' + p.id;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (p.areaId) {
+      const key = p.areaId + '\u0000' + p.id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
     out.push(p);
   }
   return out;
@@ -4936,6 +4933,7 @@ function initModelScene() {
 }
 
 function resetModelViewer() {
+  setModelSearchAvailable(false);
   stopModelFlash();
   clearModelDirectionArrow();
   if (mv.renderer) { try { mv.renderer.dispose(); } catch (e) {} }
@@ -5977,8 +5975,7 @@ async function loadModelFromCacheAndRender(areaId, version, manifest) {
   mv.filterRest = false;
   mv.legendMode = '';
   closeLegendPanel();
-  const srEl = $('#modelSearchResults'); if (srEl) { srEl.hidden = true; srEl.innerHTML = ''; }
-  const siEl = $('#modelSearchInput'); if (siEl) siEl.value = '';
+  setModelSearchAvailable(true);
   const title = $('#modelTitle');
   if (title) title.innerHTML = `3D 选件 · ${esc(areaId)} <span class="mt-caret">▾</span>`;
   if (loading) loading.hidden = true;
@@ -6035,7 +6032,7 @@ function closeModelView() {
   stopModelFlash();
   closeLegendPanel();
   clearSeqState();
-  const srClose = $('#modelSearchResults'); if (srClose) srClose.hidden = true;
+  if (modelSearchController) modelSearchController.reset();
   mv.leak = null;
   const leakPanel = $('#leakPanel');
   if (leakPanel) leakPanel.hidden = true;
@@ -6801,54 +6798,48 @@ function closeAreaSheet() {
   if (sheet) sheet.hidden = true;
 }
 
-function modelSearchText(p) {
-  return [p.mark, p.spec, p.kind, partKindLabel(p.kind), p.axis, p.elevation, p.orientText]
-    .filter(Boolean).join(' ').toLowerCase();
-}
+let modelSearchSource = null;
+let modelSearchIndex = [];
+let modelSearchController = null;
 
-function searchModelParts(q) {
-  const query = String(q || '').trim().toLowerCase();
-  if (!query) return [];
-  const tokens = query.split(/\s+/).filter(Boolean);
-  const hits = [];
-  for (const p of mv.parts) {
-    if (!p.selectable) continue;
-    const text = modelSearchText(p);
-    if (tokens.every(t => text.includes(t))) hits.push(p);
+function setModelSearchAvailable(available) {
+  const bar = $('#modelSearchBar');
+  if (bar) bar.hidden = !available;
+  if (!available) {
+    if (modelSearchController) modelSearchController.reset();
+    modelSearchSource = null;
+    modelSearchIndex = [];
   }
-  hits.sort((a, b) => {
-    const am = String(a.mark || '').toLowerCase().indexOf(query) === 0 ? 0 : 1;
-    const bm = String(b.mark || '').toLowerCase().indexOf(query) === 0 ? 0 : 1;
-    return am - bm || String(a.mark || '').localeCompare(String(b.mark || ''), 'zh');
-  });
-  return hits.slice(0, 24);
 }
 
-function renderModelSearchResults() {
-  const input = $('#modelSearchInput');
-  const box = $('#modelSearchResults');
-  if (!input || !box) return;
-  const q = input.value.trim();
-  if (!q) { box.hidden = true; box.innerHTML = ''; return; }
-  const hits = searchModelParts(q);
-  box.hidden = false;
-  box.innerHTML = hits.length ? hits.map(p => {
-    const sub = [p.spec || '', p.length ? '长 ' + fmtNum(p.length) : '', p.axis ? '轴 ' + p.axis : ''].filter(Boolean).join(' · ');
-    return `<button type="button" class="msr-item" data-search-part="${esc(p.id)}"><b>${esc(p.mark || partKindLabel(p.kind))}</b><span>${esc(sub)}</span></button>`;
-  }).join('') : '<div class="msr-empty">未找到匹配的主件</div>';
+function currentModelSearchIndex() {
+  if (!mv.loaded || !window.ModelSearch) return [];
+  if (modelSearchSource !== mv.parts) {
+    modelSearchSource = mv.parts;
+    modelSearchIndex = window.ModelSearch.createIndex(mv.parts, partKindLabel);
+  }
+  return modelSearchIndex;
 }
 
 function closeModelSearchResults() {
-  const box = $('#modelSearchResults');
-  if (box) { box.hidden = true; box.innerHTML = ''; }
+  if (modelSearchController) modelSearchController.close();
 }
 
-function pickSearchResult(partId) {
-  const p = mv.partsById.get(String(partId));
-  if (!p) return;
-  selectModelPart(p.id);
-  focusModelPart(p.id);
-  closeModelSearchResults();
+function bindModelSearch() {
+  if (!window.ModelSearch) return;
+  modelSearchController = window.ModelSearch.bind({
+    document,
+    getIndex: currentModelSearchIndex,
+    getRecent: () => (mv.recentIds || []).map(id => mv.partsById.get(String(id))).filter(p => p && p.selectable),
+    getState: modelPartState,
+    labelForKind: partKindLabel,
+    canOpen: () => mv.loaded && !mv.review,
+    onLocate: p => {
+      if (!mv.loaded || mv.review || !mv.partsById.has(String(p.id))) return;
+      selectModelPart(p.id);
+      focusModelPart(p.id);
+    }
+  });
 }
 
 function legendPartsFor(mode) {
@@ -7029,13 +7020,7 @@ function bindV18Events() {
     if (opt) switchModelArea(opt.dataset.areaSwitch || '');
   });
 
-  const searchInput = $('#modelSearchInput');
-  if (searchInput) searchInput.addEventListener('input', renderModelSearchResults);
-  const searchRes = $('#modelSearchResults');
-  if (searchRes) searchRes.addEventListener('click', e => {
-    const btn = e.target.closest('[data-search-part]');
-    if (btn) pickSearchResult(btn.dataset.searchPart || '');
-  });
+  bindModelSearch();
 
   const legend = $('#modelLegend');
   if (legend) legend.addEventListener('click', e => {
@@ -8627,6 +8612,8 @@ const CLOUD_CFG_KEY = 'workload-cloud-v1';
 const CLOUD_UPLOADED_KEY = 'workload-cloud-uploaded-v1';
 const CLOUD_DEVICE_KEY = 'workload-cloud-device-v1';
 const CLOUD_REVIEW_KEY = 'workload-cloud-review-v1';
+const CLOUD_DETAIL_KEY = 'workload-cloud-detail-v1';
+const cloudUploadingIds = new Set();
 let cloudSyncing = false;
 let cloudResyncQueued = false;
 let cloudLastError = '';
@@ -8756,17 +8743,15 @@ function cloudAuthoritativeRecords(excludeRecordId) {
     const raw = Object.assign({}, x.payload || {});
     raw.id = raw.id || x.recordId;
     raw.date = raw.date || x.date;
-    // v1.23.0: 云端历史正式版记录可能没有 parts[].areaId，归一化时按构件 id 反查工段补齐；
-    // 一次记录跨多个工段、又无法反查的旧 part 才回落到空（不强行归到当前工段，避免串工段）
+    // 云端旧日报可能没有构件工段，使用本条日报的工段和模型信息归属。
     const works = (Array.isArray(raw.works) ? raw.works : []).map(w => ({
       areaId: String((w && w.areaId) || '').trim(),
       desc: String((w && w.desc) || ''),
       codes: (w && Array.isArray(w.codes)) ? w.codes.slice() : []
     }));
-    const workAreas = [...new Set(works.map(w => w.areaId).filter(Boolean))];
-    const fallbackArea = workAreas.length === 1 ? workAreas[0] : '';
+    const recordAreas = window.recordPartAreas({ parts: raw.parts, works });
     raw.works = works;
-    raw.parts = normalizeParts(raw.parts || [], fallbackArea);
+    raw.parts = normalizeParts(raw.parts || [], recordAreas);
     return raw;
   }).filter(r => r && r.id && /^\d{4}-\d{2}-\d{2}$/.test(String(r.date || '')) && String(r.id) !== String(excludeRecordId || ''));
 }
@@ -8878,24 +8863,40 @@ function renderCloudReviewBox() {
 
 async function cloudRefreshStatuses() {
   if (!cloudConfigured()) return null;
-  const res = await cloudApi('/api/status', { method: 'POST', body: { deviceId: cloudDeviceId() } });
-  const map = {};
-  for (const it of (res.items || [])) {
+  const previous = cloudReviewMap(), map = { ...previous }, details = cloudDetails();
+  const uploaded = cloudUploadedMap(), confirmedAt = new Date().toISOString();
+  const ids = (db.records || []).map(r => r && r.id).filter(Boolean);
+  // Preserve the local copy's last known base before refreshing server status.
+  for (const id of ids) {
+    if (!uploaded[id] || details[id]) continue;
+    const old = previous[id], d = {};
+    if (old && !old.isAreaCorrection && Number(old.version) > 0) {
+      d.sentVersion = Number(old.version);
+      d.baseVersion = old.status === 'approved' ? Number(old.formalVersion || old.version) : Number(old.baseVersion) || 0;
+    } else d.baseUnknown = true;
+    details[id] = d;
+  }
+  const items = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const res = await cloudApi('/api/status', { method: 'POST', body: { deviceId: cloudDeviceId(), recordIds: ids.slice(i, i + 200) } });
+    items.push(...(res.items || []));
+  }
+  for (const it of items) {
     if (!it || !it.recordId) continue;
     map[it.recordId] = {
-      status: it.status || 'pending',
-      reviewNote: it.reviewNote || '',
-      reviewedAt: it.reviewedAt || '',
-      updatedAt: Number(it.updatedAt) || 0,
-      version: Number(it.version) || 0,
-      baseVersion: Number(it.baseVersion) || 0,
-      formalVersion: Number(it.formalVersion) || 0,
-      conflicts: Array.isArray(it.conflicts) ? it.conflicts : []
+      status: it.status || 'pending', reviewNote: it.reviewNote || '', reviewedAt: it.reviewedAt || '',
+      updatedAt: Number(it.updatedAt) || 0, version: Number(it.version) || 0,
+      baseVersion: Number(it.baseVersion) || 0, formalVersion: Number(it.formalVersion) || 0,
+      conflicts: Array.isArray(it.conflicts) ? it.conflicts : [],
+      isAreaCorrection: !!it.isAreaCorrection, isOtherDevice: !!it.isOtherDevice, confirmedAt
     };
+    const d = details[it.recordId];
+    if (d && d.sentVersion === Number(it.version) && it.status === 'approved' && !it.isAreaCorrection) {
+      d.baseVersion = Number(it.formalVersion) || 0; d.baseUnknown = false;
+    }
   }
-  saveCloudReviewMap(map);
-  renderCloudReviewBox();
-  return res;
+  saveCloudDetails(details); saveCloudReviewMap(map); renderCloudReviewBox();
+  return { items };
 }
 
 function cloudRecordStamp(rec) {
@@ -8965,6 +8966,7 @@ function fmtCloudTime(iso) {
 }
 
 function updateCloudPill() {
+  renderCloudSyncDetails();
   const el = $('#cloudPill');
   if (!el) return;
   const c = cloudCfg();
@@ -9120,44 +9122,140 @@ async function cloudPullConfigWorker() {
   return changed;
 }
 
-async function cloudUploadPending(manual) {
+function cloudDetails() {
+  try {
+    const all = JSON.parse(localStorage.getItem(CLOUD_DETAIL_KEY) || '{}');
+    return all[cloudTeamKey()] || {};
+  } catch { return {}; }
+}
+function saveCloudDetails(details) {
+  try {
+    const all = JSON.parse(localStorage.getItem(CLOUD_DETAIL_KEY) || '{}');
+    all[cloudTeamKey()] = details;
+    localStorage.setItem(CLOUD_DETAIL_KEY, JSON.stringify(all));
+  } catch {}
+}
+function cloudRecordState(rec, snapshot) {
+  const stamp = cloudRecordStamp(rec);
+  if (!cloudConfigured()) return { hasDraft: false, online: navigator.onLine };
+  const uploaded = Number((snapshot ? snapshot.uploaded : cloudUploadedMap())[rec.id]) || 0;
+  const review = (snapshot ? snapshot.review : cloudReviewMap())[rec.id] || {};
+  const detail = (snapshot ? snapshot.details : cloudDetails())[rec.id] || {};
+  const cachedVersion = snapshot ? Number(snapshot.formal.get(rec.id)) || 0 : cloudFormalVersionFor(rec.id) || 0;
+  const formalVersion = Math.max(Number(review.formalVersion) || 0, cachedVersion);
+  const base = detail.baseVersion != null ? Number(detail.baseVersion) :
+    (review.isAreaCorrection ? Number(review.baseVersion) || 0 :
+      review.status === 'approved' ? formalVersion : Number(review.baseVersion) || formalVersion);
+  const pending = !uploaded || stamp > uploaded;
+  const remotePending = review.status === 'pending' &&
+    (review.isOtherDevice || (review.isAreaCorrection && detail.sentVersion !== review.version));
+  const cloudChanged = remotePending || (!!review.isAreaCorrection && detail.ackCorrectionVersion !== review.version) ||
+    (!!detail.sentVersion && formalVersion > detail.sentVersion) ||
+    (!!review.isOtherDevice && Number(review.version) > (Number(detail.sentVersion) || 0));
+  const needsReconcile = pending && (detail.baseUnknown || remotePending || formalVersion > base ||
+    (!!review.isAreaCorrection && detail.ackCorrectionVersion !== review.version));
+  const error = detail.attemptedStamp === stamp ? detail.error || '' : '';
+  return { hasDraft: false, pending, uploading: cloudUploadingIds.has(rec.id), error,
+    review: review.status || '', localStamp: stamp, uploadedStamp: uploaded, online: navigator.onLine,
+    confirmedAt: review.confirmedAt || detail.confirmedAt || '', cloudChanged, needsReconcile, remotePending, base, formalVersion };
+}
+function renderCloudSyncDetails() {
+  const el = document.querySelector('#cloudSyncDetails');
+  if (!el) return;
+  const wrap = document.querySelector('#cloudSyncDetailWrap');
+  if (wrap) wrap.hidden = !IS_WORKER;
+  if (!IS_WORKER || (wrap && !wrap.open)) return;
+  const formal = cloudFormalEntry().records || [];
+  const snapshot = { uploaded: cloudUploadedMap(), review: cloudReviewMap(), details: cloudDetails(),
+    formal: new Map(formal.map(r => [r.recordId, r.version])) };
+  WorkerReportUI.renderSync(el, {
+    configured: cloudConfigured(), records: db.records || [], drafts: db.drafts || {},
+    formal, stateFor: r => cloudRecordState(r, snapshot)
+  }, {
+    retry: id => cloudAutoSync({ manual: true, onlyId: id }).then(r => {
+      if (!r.ok) toast(r.error || '同步失败');
+    }),
+    reconcile: id => cloudReconcileRecord(id).catch(err => toast(err.message))
+  });
+}
+async function cloudReconcileRecord(id) {
+  if (!navigator.onLine) throw new Error('请联网后核对');
+  await cloudRefreshStatuses();
+  await cloudFetchFormal();
+  const rec = (db.records || []).find(r => r.id === id);
+  const formal = (cloudFormalEntry().records || []).find(r => r.recordId === id);
+  const review = cloudReviewMap()[id] || {};
+  if (!rec || !formal) throw new Error('未找到对应正式版，请刷新');
+  if ((review.isAreaCorrection || review.isOtherDevice) && review.status === 'pending') throw new Error('云端已有待审修改，请先处理');
+  if (!cloudRecordState(rec).pending) throw new Error('本机没有待提交的修改');
+  if (!window.confirm('请先查看本机与云端差异。确认以当前本机内容为基础，重新提交审核吗？')) return;
+  const details = cloudDetails(), d = details[id] || {};
+  d.baseVersion = Number(formal.version) || 0; d.baseUnknown = false;
+  d.ackCorrectionVersion = review.version;
+  d.error = ''; d.attemptedStamp = cloudRecordStamp(rec);
+  details[id] = d; saveCloudDetails(details);
+  const result = await cloudAutoSync({ manual: true, onlyId: id });
+  if (!result.ok) throw new Error(result.error || '重新提交失败');
+}
+async function cloudUploadPending(manual, onlyId) {
   if (!cloudConfigured()) {
     if (manual) throw new Error('请先填写云端地址和团队码');
     return { uploaded: 0, total: 0 };
   }
-  const pending = cloudPendingRecords();
-  if (!pending.length) return { uploaded: 0, total: 0 };
-  const map = cloudUploadedMap();
-  let uploaded = 0;
-  const rmap = cloudReviewMap();
-  for (let i = 0; i < pending.length; i += 20) {
-    const chunk = pending.slice(i, i + 20);
-    const records = chunk.map(r => ({
-      id: r.id, date: r.date, updatedAt: cloudRecordStamp(r),
-      baseVersion: cloudFormalVersionFor(r.id) || (rmap[r.id] && Number(rmap[r.id].formalVersion)) || 0,
-      payload: r
-    }));
-    const sub = await cloudApi('/api/submit', { method: 'POST', body: { deviceId: cloudDeviceId(), records } });
-    for (const r of chunk) {
-      map[r.id] = cloudRecordStamp(r);
-      const st = rmap[r.id] || {};
-      const res = sub && Array.isArray(sub.results) ? sub.results.find(x => x && String(x.recordId) === String(r.id)) : null;
-      rmap[r.id] = Object.assign({}, st, res ? {
-        status: res.status || 'pending',
-        version: Number(res.version) || 0,
-        baseVersion: Number(res.baseVersion) || 0,
-        formalVersion: Number(res.formalVersion) || 0,
-        conflicts: Array.isArray(res.conflicts) ? res.conflicts : []
-      } : { status: st.status || 'pending' });
+  const pending = cloudPendingRecords().filter(r => !onlyId || r.id === onlyId);
+  const map = cloudUploadedMap(), rmap = cloudReviewMap(), details = cloudDetails();
+  let uploaded = 0, blocked = 0;
+  const eligible = [];
+  for (const r of pending) {
+    const st = cloudRecordState(r), d = details[r.id] || {};
+    if (st.needsReconcile) {
+      d.error = st.remotePending ? '云端已有待审修改，请先处理' : '正式版已变化，请查看差异后重新提交';
+      d.attemptedStamp = cloudRecordStamp(r);
+      details[r.id] = d; blocked++; continue;
     }
-    saveCloudUploadedMap(map);
-    saveCloudReviewMap(rmap);
-    uploaded += chunk.length;
+    eligible.push({ record: r, base: st.base });
   }
-  const c = cloudCfg();
-  c.lastSyncAt = new Date().toISOString();
-  saveCloudCfg(c);
-  return { uploaded, total: pending.length };
+  saveCloudDetails(details);
+  for (let i = 0; i < eligible.length; i += 20) {
+    const chunk = eligible.slice(i, i + 20);
+    const records = chunk.map(({ record: r, base }) => ({
+      id: r.id, date: r.date, updatedAt: cloudRecordStamp(r), baseVersion: base, payload: r
+    }));
+    chunk.forEach(({ record }) => cloudUploadingIds.add(record.id));
+    renderCloudSyncDetails();
+    try {
+      const sub = await cloudApi('/api/submit', { method: 'POST', body: { deviceId: cloudDeviceId(), records } });
+      for (const { record: r, base } of chunk) {
+        const res = (sub.results || []).find(x => x && String(x.recordId) === String(r.id));
+        const d = details[r.id] || {};
+        d.attemptedStamp = cloudRecordStamp(r);
+        if (!res || res.blocked) {
+          d.error = res && res.reason || '云端未确认保存，请重试'; blocked++;
+          details[r.id] = d; continue;
+        }
+        map[r.id] = cloudRecordStamp(r);
+        d.baseVersion = base; d.baseUnknown = false; d.sentVersion = Number(res.version) || 0;
+        d.error = ''; d.confirmedAt = new Date().toISOString(); details[r.id] = d;
+        rmap[r.id] = { ...(rmap[r.id] || {}), status: res.status || 'pending', version: d.sentVersion,
+          baseVersion: Number(res.baseVersion) || 0, formalVersion: Number(res.formalVersion) || 0,
+          conflicts: Array.isArray(res.conflicts) ? res.conflicts : [], isAreaCorrection: false, isOtherDevice: false, confirmedAt: d.confirmedAt };
+        uploaded++;
+      }
+    } catch (err) {
+      for (const { record: r } of chunk) {
+        details[r.id] = { ...(details[r.id] || {}), attemptedStamp: cloudRecordStamp(r), error: err.message || '上传失败' };
+      }
+      throw err;
+    } finally {
+      chunk.forEach(({ record }) => cloudUploadingIds.delete(record.id));
+      saveCloudUploadedMap(map); saveCloudReviewMap(rmap); saveCloudDetails(details);
+      renderCloudSyncDetails();
+    }
+  }
+  if (uploaded) {
+    const c = cloudCfg(); c.lastSyncAt = new Date().toISOString(); saveCloudCfg(c);
+  }
+  return { uploaded, total: pending.length, blocked };
 }
 
 async function cloudAutoSync(opts) {
@@ -9176,8 +9274,13 @@ async function cloudAutoSync(opts) {
       try { changedConfig = await cloudPullConfigWorker(); }
       catch (e) { cfgError = e.message || '云端配置拉取失败'; }
     }
-    const r = await cloudUploadPending(false);
+    if (IS_WORKER) {
+      try { await cloudRefreshStatuses(); } catch {}
+      try { await cloudFetchFormal(); } catch {}
+    }
+    const r = await cloudUploadPending(false, opts.onlyId);
     uploaded = r.uploaded; total = r.total;
+    if (r.blocked) cloudLastError = '有 ' + r.blocked + ' 份日报需要核对后重新提交';
     if (IS_WORKER) {
       try { await cloudRefreshStatuses(); } catch (e) {}
       try { await cloudFetchFormal(); } catch (e) {}
@@ -9494,9 +9597,14 @@ function renderReviewSheet() {
       '<div class="review-card-head"><span class="review-card-title">' + esc(date) + ' · ' + esc(rec.team || '') + ' · ' + esc(verText) + ' ' + statusTag + '</span><span class="hint">' + (up ? '上传 ' + esc(up) : '') + '</span></div>' +
       '<div class="review-card-brief">' + esc((brief || '（无摘要）') + viewed) + '</div>' +
       conflictHtml + rejectNote +
+      (item.status === 'pending' ? '<details class="simple-more" data-legacy-diff="' + esc(item.recordId) + '"><summary>对比正式版与本次提交</summary><div class="report-diff-body"></div></details>' : '') +
       '<details class="simple-more"><summary>查看日报全文</summary><pre>' + esc(full || brief || '（无内容）') + '</pre></details>' +
       actions + '</div>';
   }).join('');
+  list.querySelectorAll('[data-legacy-diff]').forEach(el => {
+    const item = items.find(x => String(x.recordId) === el.dataset.legacyDiff);
+    if (item) ReportView.bindDiff(el, item.formalPayload, item.payload);
+  });
 }
 
 async function cloudOpenReviewSheet() {
@@ -9656,6 +9764,23 @@ function exitReview3D() {
 }
 
 function bindCloudEvents() {
+  const syncWrap = document.querySelector('#cloudSyncDetailWrap');
+  if (syncWrap) syncWrap.addEventListener('toggle', () => { if (syncWrap.open) renderCloudSyncDetails(); });
+  const auditBtn = document.querySelector('#localAuditRun');
+  if (auditBtn) auditBtn.onclick = () => {
+    const el = document.querySelector('#localAreaAudit'), select = el.querySelector('[data-local-area]');
+    const selected = select.value;
+    select.innerHTML = '<option value="">全部工段</option>' + (db.areas || []).map(a =>
+      '<option value="' + esc(a.id) + '">' + esc(a.name || a.id) + '</option>').join('');
+    select.value = selected;
+    let raw = db.records || [];
+    try { const stored = JSON.parse(localStorage.getItem(STORE_KEY) || '{}'); if (Array.isArray(stored.records)) raw = stored.records; } catch {}
+    WorkerReportUI.localAudit(el, raw, db.areas || [], cloudConfigured(), id => {
+      const rec = (db.records || []).find(r => r.id === id);
+      if (!rec) return toast('未找到本机日报');
+      loadToday(rec.date); showView('today');
+    });
+  };
   const pill = $('#cloudPill');
   if (pill) pill.addEventListener('click', openCloudSheet);
 

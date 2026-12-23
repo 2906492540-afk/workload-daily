@@ -10,8 +10,9 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="项目部管理端">
   <link rel="apple-touch-icon" href="./icon-192.png">
-  <link rel="stylesheet" href="./css/style.css?v=1.25.0">
-  <link rel="stylesheet" href="./css/admin.css?v=1.25.0">
+  <link rel="stylesheet" href="./css/style.css?v=1.26.0">
+  <link rel="stylesheet" href="./css/report.css?v=1.26.0">
+  <link rel="stylesheet" href="./css/admin.css?v=1.26.0">
 </head>
 <body data-role="admin" class="admin-console">
   <!-- 项目部登录 -->
@@ -57,6 +58,7 @@
       <button type="button" class="org-tab" data-org-tab="teams">施工队</button>
       <button type="button" class="org-tab" data-org-tab="review">审核 <span class="org-tab-badge" id="orgPendingBadge" hidden>0</span></button>
       <button type="button" class="org-tab" data-org-tab="records">日报台账</button>
+      <button type="button" class="org-tab" data-org-tab="audit">历史数据核对</button>
       <button type="button" class="org-tab" data-org-tab="settings">设置</button>
     </nav>
     <main class="org-main">
@@ -146,6 +148,21 @@
         <div class="org-record-list" id="orgRecList"></div>
       </section>
 
+      <section class="org-view" id="orgView-audit" hidden>
+        <div class="org-view-head"><h2>历史数据核对</h2><button type="button" class="btn mini" id="auditRefresh">刷新</button></div>
+        <p class="hint">核对正式台账中的工段。勾选已核实的项目后提交修正，审核通过前正式数据保持不变。</p>
+        <div class="audit-filters">
+          <label>项目<select id="auditProject"></select></label>
+          <label>施工队<select id="auditTeam"></select></label>
+          <label>开始日期<input type="date" id="auditFrom"></label>
+          <label>结束日期<input type="date" id="auditTo"></label>
+          <label>工段<select id="auditArea"></select></label>
+        </div>
+        <div class="org-counts" id="auditCount"></div>
+        <div id="auditList"></div>
+        <details class="org-card" id="auditHistory"><summary>修正记录与处理结果</summary><div id="auditHistoryList"></div></details>
+      </section>
+
       <!-- 设置 -->
       <section class="org-view" id="orgView-settings" hidden>
         <div class="org-view-head"><h2>设置</h2></div>
@@ -224,8 +241,11 @@
   </div>
 
   <div id="orgToast" class="toast" hidden></div>
-  <script src="./vendor/three.min.js?v=1.25.0"></script>
-  <script src="./js/part-areas.js?v=1.25.0"></script>
-  <script type="module" src="./js/admin-console.js?v=1.25.0"></script>
+  <script src="./vendor/three.min.js?v=1.26.0"></script>
+  <script src="./js/part-areas.js?v=1.26.0"></script>
+  <script src="./js/report-tools.js"></script>
+  <script src="./js/report-view.js"></script>
+  <script src="./js/org-area-audit.js"></script>
+  <script type="module" src="./js/admin-console.js?v=1.26.0"></script>
 </body>
 </html>

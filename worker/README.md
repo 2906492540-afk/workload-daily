@@ -1,5 +1,9 @@
 # 云端同步后端（Cloudflare Worker + D1）
 
+## v1.26.0 迁移
+
+已有数据库先备份，再在 worker 目录执行 `npx wrangler d1 execute workload-cloud --remote --file=./migrate_v126.sql`。随后部署 Worker，确认后发布前端。新库执行完整 schema.sql 即可。修正稿沿用原有审核，正式版仅在通过后更新。
+
 `worker/` 是「606队施工日报」的**可选**云端同步后端：一个 Cloudflare Worker + 一个 D1 数据库（SQLite）。只保存**日报记录**和**团队配置**，不保存 3D 模型文件。部署后前端仍是 GitHub Pages 上的静态页面，通过 JSON API 访问 Worker。
 
 > 不部署云端也能正常使用应用：未配置云端同步时，手机端仍然纯本地离线保存，不会上传数据。

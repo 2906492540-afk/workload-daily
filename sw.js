@@ -1,4 +1,4 @@
-const VERSION = 'v1.25.0';
+const VERSION = 'v1.26.0';
 const CACHE = 'workload-' + VERSION;
 
 const ASSETS = [
@@ -12,6 +12,12 @@ const ASSETS = [
   './js/app.js',
   './js/admin-console.js',
   './js/part-areas.js',
+  './js/report-tools.js',
+  './js/report-view.js',
+  './js/org-area-audit.js',
+  './js/worker-report-ui.js',
+  './js/model-search.js',
+  './css/report.css',
   './js/pdf-parse.js',
   './models/projects.json',
   './vendor/three.min.js',

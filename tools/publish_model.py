@@ -114,6 +114,14 @@ def main():
     idx['areas'] = areas
     save_json(idx_path, idx)
 
+    # Keep legacy part-area resolution in sync when model IDs change.
+    subprocess.run([
+        sys.executable,
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), 'update_part_area_collisions.py'),
+        '--models-dir', os.path.join(root, 'models'),
+        '--file', os.path.join(root, 'js', 'part-areas.js'),
+    ], check=True)
+
     print(f'已发布 {area} @ {version} -> {target}')
     print(f'文件 {len(names)} 个，共 {total / 1048576:.2f} MB')
     for f in files:
@@ -122,7 +130,7 @@ def main():
     if args.push:
         msg = args.message or f'发布模型包 {area} {version}'
         cmds = [
-            ['git', 'add', 'models'],
+            ['git', 'add', 'models', 'js/part-areas.js'],
             ['git', 'commit', '-m', msg],
             ['git', 'push', 'origin', args.branch],
         ]

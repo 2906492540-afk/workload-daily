@@ -5,7 +5,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const DEFAULT_SERVER = 'https://workload-cloud.workload606.workers.dev';
 const ORG_SESSION_KEY = 'workload-org-session-v1';
 const ORG_URL_KEY = 'workload-org-url-v1';
-const ADMIN_VERSION = 'v1.25.0';
+const ADMIN_VERSION = 'v1.26.0';
 window.__ADMIN_VERSION = ADMIN_VERSION;
 
 const state = {
@@ -200,6 +200,7 @@ function showTab(tab) {
   else if (tab === 'teams') renderTeamList();
   else if (tab === 'review') loadReview();
   else if (tab === 'records') loadRecords();
+  else if (tab === 'audit') OrgAreaAudit.open();
   else if (tab === 'settings') { $('#orgSetUser').textContent = state.username; $('#orgSetServer').textContent = state.server; }
 }
 function teamChips(teams) {
@@ -466,9 +467,10 @@ function renderReview() {
   $('#orgReviewCounts').textContent = `待审核 ${c.pending || 0} 条 · 已通过 ${c.approved || 0} 条 · 已驳回 ${c.rejected || 0} 条`;
   const list = state.reviewRecords || [];
   if (!list.length) { $('#orgReviewList').innerHTML = `<div class="org-empty">${state.reviewStatus === 'pending' ? '没有待审核的日报，太棒了。' : '没有符合条件的日报。'}</div>`; return; }
-  $('#orgReviewList').innerHTML = list.map(rec => {
+  $('#orgReviewList').innerHTML = list.map((rec, index) => {
     const st = rec.status || 'pending';
     const canReview = st === 'pending';
+    const stale = (rec.conflicts || []).some(c => c.type === 'stale');
     return `<div class="org-rec ${esc(st)}" data-rec="${esc(rec.teamCode)}|${esc(rec.recordId)}|${esc(rec.version)}">
       <div class="org-rec-head">
         <div>
@@ -481,17 +483,24 @@ function renderReview() {
       <div class="org-rec-actions">
         <button type="button" class="btn mini" data-org-act="rec-full" data-team="${esc(rec.teamCode)}" data-id="${esc(rec.recordId)}">查看全文</button>
         <button type="button" class="btn mini" data-org-act="rec-3d" data-team="${esc(rec.teamCode)}" data-id="${esc(rec.recordId)}">3D 查看</button>
-        ${canReview ? `<button type="button" class="btn mini primary" data-org-act="approve" data-team="${esc(rec.teamCode)}" data-id="${esc(rec.recordId)}" data-ver="${esc(rec.version)}">通过</button>
-        <button type="button" class="btn mini danger" data-org-act="reject" data-team="${esc(rec.teamCode)}" data-id="${esc(rec.recordId)}" data-ver="${esc(rec.version)}">驳回</button>` : ''}
+        ${canReview && !stale ? `<button type="button" class="btn mini primary" data-org-act="approve" data-team="${esc(rec.teamCode)}" data-id="${esc(rec.recordId)}" data-ver="${esc(rec.version)}">通过</button>
+        ` : ''}
+        ${canReview ? `<button type="button" class="btn mini danger" data-org-act="reject" data-team="${esc(rec.teamCode)}" data-id="${esc(rec.recordId)}" data-ver="${esc(rec.version)}">驳回</button>` : ''}
       </div>
+      ${canReview ? `<details class="org-rec-details" data-review-diff="${index}"><summary>对比正式版与本次提交</summary><div class="report-diff-body"></div></details>` : ''}
       <details class="org-rec-details"><summary>查看日报全文</summary><pre>${esc(recordSummaryText(rec))}</pre></details>
     </div>`;
   }).join('');
+  $('#orgReviewList').querySelectorAll('[data-review-diff]').forEach(el => {
+    const rec = list[Number(el.dataset.reviewDiff)];
+    ReportView.bindDiff(el, rec.formalPayload, rec.payload);
+  });
 }
 function findReviewRec(team, id) { return (state.reviewRecords || []).find(r => r.teamCode === team && String(r.recordId) === String(id)); }
 async function approveRecord(team, id, ver) {
   const rec = findReviewRec(team, id);
   if (!rec) return;
+  if ((rec.conflicts || []).some(c => c.type === 'stale')) return toast('正式版已变化，请刷新后重新核对');
   const conflicts = Array.isArray(rec.conflicts) ? rec.conflicts : [];
   const bodyText = `施工队：${rec.teamName || rec.teamCode}（${rec.teamCode}）\n日期：${rec.date}\n提交版本：v${rec.version}\n\n${recordSummaryText(rec)}` + (conflicts.length ? `\n\n注意：该日报有 ${conflicts.length} 处冲突（${conflicts.filter(x => x.type === 'duplicate').length ? '重复构件' : ''}${conflicts.some(x => x.type === 'stale') ? ' 基于旧版修改' : ''}）。通过后会成为正式版，请确认无误。` : '') + '\n\n通过后进入正式台账并计入累计工作量。';
   const res = await askDialog({
@@ -531,13 +540,27 @@ async function rejectRecord(team, id, ver) {
 
 /* ---------- 台账 ---------- */
 function formalRecords(records) { return (records || []).filter(r => r.status === 'approved'); }
+async function fetchFormalRecords(params = new URLSearchParams()) {
+  const q = new URLSearchParams(params);
+  q.set('status', 'formal');
+  const records = [], cursors = new Set();
+  do {
+    const data = await api('/api/org/records?' + q.toString());
+    if (data.format !== 'formal-v1') throw new Error('云端版本尚不支持完整正式台账，请先更新 Worker');
+    records.push(...(data.records || []));
+    if (!data.nextCursor) break;
+    if (cursors.has(data.nextCursor)) throw new Error('台账分页异常，请刷新');
+    cursors.add(data.nextCursor); q.set('cursor', data.nextCursor);
+  } while (true);
+  return { records };
+}
 async function loadRecords() {
   fillSelects();
   try {
     const q = new URLSearchParams({ status: 'approved' });
     if (state.recProject) q.set('projectCode', state.recProject);
     if (state.recTeam) q.set('teamCode', state.recTeam);
-    const data = await api('/api/org/records?' + q.toString());
+    const data = await fetchFormalRecords(q);
     state.recRecords = formalRecords(data.records || []);
     renderRecords();
   } catch (e) { toast(e.message); $('#orgRecList').innerHTML = `<div class="org-empty">${esc(e.message)}</div>`; }
@@ -739,13 +762,8 @@ function setupPointerRotate(canvas) {
   canvas.addEventListener('dblclick', () => reset3DView());
 }
 /* ---------- 工段反查 / 累计进度（v1.23.0） ---------- */
-function partAreaOfAdmin(p, fallback = '') {
-  const map = (typeof window !== 'undefined' && window.PART_AREA_MAP) ? window.PART_AREA_MAP : null;
-  const id = String((p && p.id) || '');
-  const own = String((p && p.areaId) || '').trim();
-  if (own) return own;
-  if (map && id && map[id]) return String(map[id]);
-  return String(fallback || '');
+function partAreaOfAdmin(p, recordAreas = []) {
+  return window.resolvePartArea(p, recordAreas);
 }
 async function loadModelData(area) {
   const key = String(area || '');
@@ -773,7 +791,7 @@ async function loadCumulative(force = false) {
   try {
     const [ov, data] = await Promise.all([
       api('/api/org/overview'),
-      api('/api/org/records?status=approved')
+      fetchFormalRecords()
     ]);
     state.overview = ov;
     const recs = Array.isArray(data.records) ? data.records : [];
@@ -787,6 +805,12 @@ async function loadCumulative(force = false) {
         return tp && String(tp.code) === String(proj.code);
       });
       let totalDone = 0, totalPlan = 0;
+      const unresolvedPartCount = projRecs.reduce((count, rec) => {
+        const pl = rec.payload || {};
+        const areas = window.recordPartAreas(pl);
+        return count + (Array.isArray(pl.parts) ? pl.parts : [])
+          .filter(p => p && p.id && !partAreaOfAdmin(p, areas)).length;
+      }, 0);
       const areaRows = [];
       for (const a of areas) {
         const areaId = String(a && a.id || '').trim();
@@ -801,9 +825,10 @@ async function loadCumulative(force = false) {
           const oldCounts = new Map();
           for (const rec of projRecs) {
             const pl = rec.payload || {};
+            const recAreas = window.recordPartAreas(pl);
             for (const p of (Array.isArray(pl.parts) ? pl.parts : [])) {
               if (!p || !p.id) continue;
-              if (partAreaOfAdmin(p) !== areaId) continue;
+              if (partAreaOfAdmin(p, recAreas) !== areaId) continue;
               explicit.add(String(p.id));
             }
             for (const w of (Array.isArray(pl.works) ? pl.works : [])) {
@@ -856,7 +881,7 @@ async function loadCumulative(force = false) {
         areaRows.push({ id: areaId, name: aName, hasModel, totalParts, installedCount, doneTon, planTon, pct });
       }
       res[proj.code] = {
-        code: proj.code, name: proj.name, totalDone, totalPlan,
+        code: proj.code, name: proj.name, totalDone, totalPlan, unresolvedPartCount,
         pct: totalPlan > 0 ? Math.max(0, Math.min(100, totalDone / totalPlan * 100)) : 0,
         areas: areaRows
       };
@@ -883,6 +908,7 @@ function renderCumulative() {
         <div class="org-cum-title"><b>${esc(p.code)}</b> ${esc(p.name)}</div>
         <div class="org-cum-total">累计 ${p.totalDone.toFixed(2)} / 计划 ${p.totalPlan.toFixed(2)} t · <b>${p.pct.toFixed(1)}%</b></div>
       </div>
+      ${p.unresolvedPartCount ? `<div class="org-empty">${p.unresolvedPartCount} 条选件记录无法确定工段，未按构件计入累计，请核对旧日报。</div>` : ''}
       <div class="org-cum-areas">
         ${p.areas.length ? p.areas.map(a => `
           <div class="org-cum-area">
@@ -901,28 +927,35 @@ function reviewGroups(rec) {
   const groups = new Map();
   const ensure = a => { if (!groups.has(a)) groups.set(a, { candidate: new Set(), formal: new Set(), conflict: new Set(), conflictLabels: new Map() }); return groups.get(a); };
   const payload = rec.payload || {};
-  const candAreaById = new Map();
+  const candAreas = window.recordPartAreas(payload);
+  const candAreasById = new Map();
   for (const p of (Array.isArray(payload.parts) ? payload.parts : [])) {
     if (!p || !(p.id || p.mark)) continue;
     const id = p.id ? String(p.id) : 'm:' + String(p.mark);
-    const area = partAreaOfAdmin(p);
+    const area = partAreaOfAdmin(p, candAreas);
     if (!area) continue;
     ensure(area).candidate.add(id);
-    if (p.id) candAreaById.set(String(p.id), area);
+    if (p.id) {
+      if (!candAreasById.has(String(p.id))) candAreasById.set(String(p.id), new Set());
+      candAreasById.get(String(p.id)).add(area);
+    }
   }
+  const formalAreas = window.recordPartAreas(rec.formalPayload);
   const formalParts = (rec.formalPayload && Array.isArray(rec.formalPayload.parts)) ? rec.formalPayload.parts : [];
   for (const p of formalParts) {
     if (!p || !p.id) continue;
     const id = String(p.id);
-    const area = partAreaOfAdmin(p) || candAreaById.get(id) || '';
+    const area = partAreaOfAdmin(p, formalAreas);
     if (!area) continue;
     ensure(area).formal.add(id);
   }
   for (const c of (rec.conflicts || [])) {
     if (!c || c.type !== 'duplicate' || !c.key) continue;
     const key = String(c.key);
-    // 先按本次提交里该件的 areaId 归属（跨工段有同名 id 碰撞时不能查全局映射，否则会跑到别的工段）
-    const area = candAreaById.get(key) || partAreaOfAdmin({ id: key }) || '';
+    const candidates = candAreasById.get(key);
+    const area = String(c.areaId || '').trim() ||
+      (candidates && candidates.size === 1 ? [...candidates][0] : '') ||
+      partAreaOfAdmin({ id: key, mark: c.mark, spec: c.spec }, candAreas);
     if (!area) continue;
     const g = ensure(area); g.conflict.add(key);
     g.conflictLabels.set(key, `${c.mark || key}${c.spec ? ' ' + c.spec : ''}${c.date ? '（与 ' + c.date + ' 正式版重复）' : ''}`);
@@ -1329,6 +1362,12 @@ function bindEvents() {
 }
 
 async function init() {
+  OrgAreaAudit.init({
+    projects: () => state.overview && state.overview.projects || [],
+    unassigned: () => state.overview && state.overview.unassignedTeams || [],
+    formal: fetchFormalRecords, api, ask: askDialog, toast,
+    changed: () => { state.cum.loadedAt = 0; }
+  });
   state.server = '';
   try { state.server = localStorage.getItem(ORG_URL_KEY) || DEFAULT_SERVER; } catch (e) { state.server = DEFAULT_SERVER; }
   $('#orgServerUrl').value = state.server;

@@ -13,6 +13,7 @@
   <link rel="apple-touch-icon" href="./icons/icon-180.png">
   <link rel="icon" type="image/png" href="./icons/icon-192.png">
   <link rel="stylesheet" href="./css/style.css">
+  <link rel="stylesheet" href="./css/report.css?v=1.26.0">
 </head>
 <body data-role="worker">
   <div id="appUpdateBanner" class="update-banner" hidden>
@@ -274,6 +275,17 @@
       </div>
 
       <div id="view-data" class="more-pane" hidden>
+        <details class="card" id="localAreaAudit">
+          <summary class="card-head summary-line"><h2>历史数据核对</h2></summary>
+          <p class="hint">核对本机已保存的日报。云端正式台账请在项目部管理端核对。</p>
+          <div class="audit-filters">
+            <label>开始日期<input type="date" data-local-from></label>
+            <label>结束日期<input type="date" data-local-to></label>
+            <label>工段<select data-local-area><option value="">全部工段</option></select></label>
+          </div>
+          <button type="button" class="btn mini" id="localAuditRun">核对本机记录</button>
+          <div data-local-results></div>
+        </details>
         <div class="card">
           <div class="card-head"><h2>导入图纸 PDF</h2></div>
           <p class="hint">在「文件」里选择图纸 PDF，自动读取材料清单（Assembly list）的编号、数量、单重、总重。图纸文字需可选中（CAD 导出的 PDF）。</p>
@@ -594,6 +606,25 @@
       <span class="model-date-tag" id="modelDateLabel"></span>
       <div class="model-legend" id="modelLegend"></div>
     </div>
+    <div class="model-search-bar" id="modelSearchBar" hidden>
+      <div class="model-search-field">
+        <input type="search" id="modelSearchInput" class="model-search-input" placeholder="搜索当前工段主件编号、规格或轴线"
+          autocomplete="off" enterkeyhint="search" role="combobox" aria-label="搜索当前工段主件"
+          aria-autocomplete="list" aria-controls="modelSearchList" aria-expanded="false">
+        <button type="button" id="modelSearchClear" class="model-search-clear" aria-label="清除搜索" hidden>×</button>
+      </div>
+      <div class="model-search-panel" id="modelSearchResults" hidden>
+        <div class="model-search-filters" id="modelSearchFilters" aria-label="筛选搜索结果">
+          <button type="button" data-search-filter="all" aria-pressed="true">全部</button>
+          <button type="button" data-search-filter="rest" aria-pressed="false">未装</button>
+          <button type="button" data-search-filter="today" aria-pressed="false">今日已选</button>
+          <button type="button" data-search-filter="green" aria-pressed="false">已装</button>
+        </div>
+        <div class="model-search-count" id="modelSearchCount" aria-live="polite"></div>
+        <div class="model-search-list" id="modelSearchList" role="listbox" aria-label="主件搜索结果"></div>
+        <button type="button" class="model-search-more" id="modelSearchMore" hidden>显示更多结果</button>
+      </div>
+    </div>
     <div class="model-review-banner" id="modelReviewBanner" hidden>
       <b id="modelReviewBannerText">审核查看模式</b>
       <button type="button" class="btn mini" id="modelReviewExitBtn">退出审核视图</button>
@@ -625,16 +656,9 @@
         <button type="button" class="btn mini" data-mview="top">顶视</button>
         <button type="button" class="btn mini" data-mview="front">前视</button>
       </div>
-          <div class="model-search-wrap-inline">
-      <div class="model-search-wrap">
-        <input type="search" id="modelSearchInput" class="model-search" placeholder="搜构件编号 / 规格（如 B-26、HN400）" autocomplete="off" aria-label="搜索构件">
-        <div class="model-search-results" id="modelSearchResults" hidden></div>
-        
-        <div class="model-recent-row" id="modelRecentRow" hidden>
-          <span class="mr-label">最近</span>
-          <div class="mr-chips" id="modelRecentChips"></div>
-        </div>
-      </div>
+          <div class="model-recent-row" id="modelRecentRow" hidden>
+            <span class="mr-label">最近</span>
+            <div class="mr-chips" id="modelRecentChips"></div>
           </div>
         </div>
       </div>
@@ -735,6 +759,7 @@
       <div id="cloudTeamHistory" class="cloud-team-history" hidden></div>
       <div class="hint" id="cloudStatus"></div>
       <div class="cloud-review-box" id="cloudReviewBox" hidden></div>
+      <details class="simple-more" id="cloudSyncDetailWrap"><summary>逐份同步状态</summary><div id="cloudSyncDetails"></div></details>
       <div class="cloud-actions">
         <button type="button" class="btn primary" id="cloudSaveBtn">保存并连接</button>
         <button type="button" class="btn" id="cloudSyncBtn">立即同步</button>
@@ -793,6 +818,10 @@
 
   <script src="./vendor/three.min.js"></script>
   <script src="./js/part-areas.js"></script>
+  <script src="./js/report-tools.js"></script>
+  <script src="./js/report-view.js"></script>
+  <script src="./js/worker-report-ui.js"></script>
+  <script src="./js/model-search.js"></script>
   <script type="module" src="./js/app.js"></script>
 </body>
 </html>
