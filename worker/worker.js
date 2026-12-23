@@ -175,7 +175,8 @@ function teamPublic(team) {
   return {
     teamCode: team.team_code,
     teamName: team.team_name || '',
-    projectCode: team.project_code || '',
+    projectCode: projectCodesOf(team)[0] || '',
+    projectCodes: projectCodesOf(team),
     hasConfig: !!team.config_json,
     configUpdatedAt: team.config_updated_at || ''
   };
@@ -223,30 +224,59 @@ async function verifyOrgLogin(env, username, password) {
 async function orgBuildConfig(env, team) {
   let legacy = safeJson(team.config_json, {});
   if (!legacy || typeof legacy !== 'object') legacy = {};
-  let projectCfg = {};
-  let project = null;
-  if (team.project_code) {
+  const codes = projectCodesOf(team);
+  const projectList = [];
+  const cfgList = [];
+  for (const code of codes) {
     try {
-      project = await env.DB.prepare('SELECT * FROM projects WHERE code = ?').bind(team.project_code).first();
-    } catch (e) { project = null; }
-    if (project) {
-      const pc = safeJson(project.config_json, {});
-      if (pc && typeof pc === 'object') projectCfg = pc;
+      const p = await env.DB.prepare('SELECT * FROM projects WHERE code = ?').bind(code).first();
+      if (p) { projectList.push(p); cfgList.push(p); }
+    } catch (e) { /* ignore */ }
+  }
+  let project = projectList[0] || null;
+  const projectCfg = {};
+  if (projectList.length) {
+    for (const p of projectList) {
+      const pc = safeJson(p.config_json, {});
+      if (!pc || typeof pc !== 'object') continue;
+      const prevAreas = Array.isArray(projectCfg.areas) ? projectCfg.areas : [];
+      const addAreas = Array.isArray(pc.areas) ? pc.areas.filter(a => a && !prevAreas.some(x => x && x.id === a.id)) : [];
+      projectCfg.areas = prevAreas.concat(addAreas);
+      projectCfg.gridLayouts = Object.assign({}, projectCfg.gridLayouts || {}, pc.gridLayouts || {});
+      projectCfg.gridAxes = Object.assign({}, projectCfg.gridAxes || {}, pc.gridAxes || {});
+      projectCfg.areaPresets = [...new Set([...(projectCfg.areaPresets || []), ...(Array.isArray(pc.areaPresets) ? pc.areaPresets : [])])];
+      for (const k of Object.keys(pc)) {
+        if (['areas', 'gridLayouts', 'gridAxes', 'areaPresets', 'defaultArea', 'projectKey', 'projectKeys'].includes(k)) continue;
+        if (projectCfg[k] === undefined) projectCfg[k] = pc[k];
+      }
+    }
+    projectCfg.projectKey = codes[0] || (project && project.code) || '';
+    projectCfg.projectKeys = codes.slice();
+    if (!projectCfg.defaultArea) {
+      const firstArea = Array.isArray(projectCfg.areas) && projectCfg.areas[0] ? projectCfg.areas[0].id : '';
+      projectCfg.defaultArea = (projectList[0] && safeJson(projectList[0].config_json, {}).defaultArea) || firstArea;
     }
   }
   let teamCfg = safeJson(team.team_config_json, {});
   if (!teamCfg || typeof teamCfg !== 'object') teamCfg = {};
   const merged = Object.assign({}, projectCfg, legacy, teamCfg);
-  // v1.22.0：项目归属由管理端决定，随项目配置一起下发，工人端据此切换项目（含 PR-09 无 3D）
-  if (team.project_code) merged.projectKey = team.project_code;
-  // 项目默认机具/模板不覆盖队技术员维护的本队名单/机具；队级配置始终以 teamCfg 为准（前端分别应用）
-  const updatedAt = [project && project.config_updated_at, team.config_updated_at, team.team_config_updated_at].filter(Boolean).sort().pop() || '';
+  if (codes.length) { merged.projectKey = codes[0]; merged.projectKeys = codes.slice(); }
+  const updatedAt = [team.config_updated_at, team.team_config_updated_at]
+    .concat(projectList.map(p => p.config_updated_at || '')).filter(Boolean).sort().pop() || '';
   return { merged, project, projectCfg, teamCfg, legacy, updatedAt };
 }
 
 function validProjectCode(code) {
   const c = String(code || '').trim();
   return /^[A-Za-z0-9][A-Za-z0-9_\-]{0,39}$/.test(c) ? c : '';
+}
+
+// v1.28.0: 一个施工队可挂多个项目/管线；project_code 列存逗号分隔的项目编码，首项为默认项目
+function projectCodesOf(team) {
+  return [...new Set(String((team && team.project_code) || '').split(',').map(x => validProjectCode(x)).filter(Boolean))];
+}
+function serializeProjectCodes(list) {
+  return [...new Set((Array.isArray(list) ? list : []).map(x => validProjectCode(x)).filter(Boolean))].join(',');
 }
 
 function sanitizeTeamConfig(body) {
@@ -480,7 +510,7 @@ async function handle(request, env, path) {
   if (path === '/api/team/config' && method === 'GET') {
     const team = await requireTeam(request, env);
     const cfg = safeJson(team.team_config_json, null);
-    return respond(env, request, 200, { ok: true, teamCode: team.team_code, teamName: team.team_name || '', projectCode: team.project_code || '', config: cfg, updatedAt: team.team_config_updated_at || '' });
+    return respond(env, request, 200, { ok: true, teamCode: team.team_code, teamName: team.team_name || '', projectCode: projectCodesOf(team)[0] || '', projectCodes: projectCodesOf(team), config: cfg, updatedAt: team.team_config_updated_at || '' });
   }
 
   if (path === '/api/team/config' && method === 'PUT') {
@@ -871,15 +901,15 @@ async function handle(request, env, path) {
     const projects = projectRows.map(p => ({
       code: p.code, name: p.name, sort: p.sort || 0, config: safeJson(p.config_json, {}),
       configUpdatedAt: p.config_updated_at || '',
-      teams: teamRows.filter(t => String(t.project_code || '') === p.code).map(t => ({
-        teamCode: t.team_code, teamName: t.team_name || '', projectCode: t.project_code || '',
+      teams: teamRows.filter(t => projectCodesOf(t).includes(p.code)).map(t => ({
+        teamCode: t.team_code, teamName: t.team_name || '', projectCode: projectCodesOf(t)[0] || '', projectCodes: projectCodesOf(t),
         hasLegacyConfig: !!t.config_json, configUpdatedAt: t.config_updated_at || '',
         teamConfigUpdatedAt: t.team_config_updated_at || '',
         pending: pendMap.get(t.team_code) || 0, formal: formalMap.get(t.team_code) || 0
       }))
     }));
-    const unassignedTeams = teamRows.filter(t => !t.project_code || !projects.some(p => p.code === t.project_code)).map(t => ({
-      teamCode: t.team_code, teamName: t.team_name || '', projectCode: t.project_code || '',
+    const unassignedTeams = teamRows.filter(t => !projectCodesOf(t).some(c => projects.some(p => p.code === c))).map(t => ({
+      teamCode: t.team_code, teamName: t.team_name || '', projectCode: projectCodesOf(t)[0] || '', projectCodes: projectCodesOf(t),
       pending: pendMap.get(t.team_code) || 0, formal: formalMap.get(t.team_code) || 0
     }));
     return respond(env, request, 200, { ok: true, username: 'project', projects, unassignedTeams, totals: { projects: projects.length, teams: teamRows.length, pending: [...pendMap.values()].reduce((a, b) => a + b, 0), formal: [...formalMap.values()].reduce((a, b) => a + b, 0) } });
@@ -896,8 +926,8 @@ async function handle(request, env, path) {
     try { existing = await env.DB.prepare('SELECT * FROM projects WHERE code = ?').bind(code).first(); } catch (e) { existing = null; }
     if (action === 'delete') {
       if (!existing) throw httpError(404, 'PROJECT_NOT_FOUND', '项目不存在');
-      const teams = await env.DB.prepare('SELECT team_code FROM teams WHERE project_code = ?').bind(code).all();
-      if ((teams.results || []).length) throw httpError(409, 'PROJECT_HAS_TEAMS', '该项目下还有施工队，请先移走或删除施工队');
+      const allTeams = await env.DB.prepare('SELECT team_code, project_code FROM teams').all();
+      if ((allTeams.results || []).filter(t => projectCodesOf(t).includes(code)).length) throw httpError(409, 'PROJECT_HAS_TEAMS', '该项目下还有施工队，请先移走或删除施工队');
       try { await env.DB.prepare('DELETE FROM projects WHERE code = ?').bind(code).run(); } catch (e) { throw httpError(500, 'DB_ERROR', '删除项目失败'); }
       return respond(env, request, 200, { ok: true, deleted: true, code });
     }
@@ -938,11 +968,15 @@ async function handle(request, env, path) {
       try { await env.DB.prepare('DELETE FROM teams WHERE team_code = ?').bind(code).run(); } catch (e) { throw httpError(500, 'DB_ERROR', '删除施工队失败'); }
       return respond(env, request, 200, { ok: true, deleted: true, teamCode: code });
     }
-    const projectCode = String(body.projectCode || (existing && existing.project_code) || '').trim();
-    if (projectCode) {
-      const proj = await env.DB.prepare('SELECT code FROM projects WHERE code = ?').bind(projectCode).first();
-      if (!proj) throw httpError(404, 'PROJECT_NOT_FOUND', '所选项目不存在');
+    let projectCodes;
+    if (Array.isArray(body.projectCodes)) projectCodes = [...new Set(body.projectCodes.map(x => validProjectCode(x)).filter(Boolean))];
+    else if (body.projectCode !== undefined) projectCodes = [...new Set([validProjectCode(body.projectCode)].filter(Boolean))];
+    else projectCodes = existing ? projectCodesOf(existing) : [];
+    for (const pc of projectCodes) {
+      const proj = await env.DB.prepare('SELECT code FROM projects WHERE code = ?').bind(pc).first();
+      if (!proj) throw httpError(404, 'PROJECT_NOT_FOUND', '所选项目不存在：' + pc);
     }
+    const projectCode = serializeProjectCodes(projectCodes);
     const name = String(body.teamName || (existing && existing.team_name) || `${code}队`).trim().slice(0, 80) || `${code}队`;
     const pw = body.adminPassword ? validPassword(body.adminPassword) : '';
     try {
@@ -962,7 +996,7 @@ async function handle(request, env, path) {
       if (e && e.expose) throw e;
       throw httpError(500, 'DB_ERROR', '保存施工队失败，请确认数据库已升级到 v1.22');
     }
-    return respond(env, request, 200, { ok: true, team: { teamCode: code, teamName: name, projectCode, created: !existing } });
+    return respond(env, request, 200, { ok: true, team: { teamCode: code, teamName: name, projectCode: projectCodesOf({ project_code: projectCode })[0] || '', projectCodes: projectCodesOf({ project_code: projectCode }), created: !existing } });
   }
 
   if (path === '/api/org/area-corrections' && method === 'POST') {
@@ -994,7 +1028,7 @@ async function handle(request, env, path) {
       teams = (await env.DB.prepare('SELECT team_code, team_name, project_code, config_json, config_updated_at, team_config_json, team_config_updated_at, created_at, updated_at FROM teams ORDER BY team_code ASC').all()).results || [];
     } catch (e) { throw httpError(500, 'DB_ERROR', '读取施工队失败'); }
     if (teamCode) teams = teams.filter(t => t.team_code === teamCode);
-    if (projectCode) teams = teams.filter(t => String(t.project_code || '') === projectCode);
+    if (projectCode) teams = teams.filter(t => projectCodesOf(t).includes(projectCode));
     const records = [];
     const counts = { pending: 0, approved: 0, rejected: 0 };
     for (const team of teams) {

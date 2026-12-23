@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.27.0';
+const APP_VERSION = 'v1.28.0';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
@@ -174,7 +174,7 @@ async function loadProjectsConfig() {
     const key = projectKeyOf(db.settings);
     db.settings.projectKey = key;
     const p = projectCfg(key);
-    const allowed = (p.areas || []);
+    const allowed = teamAreaList();
     let cur = String(db.settings.currentArea || '').trim();
     if (allowed.length && !allowed.includes(cur)) {
       cur = projectDefaultAreaFor(key);
@@ -200,6 +200,30 @@ function projectAreaList(key) {
   const p = projectCfg(key);
   return Array.isArray(p.areas) ? p.areas.slice() : [];
 }
+
+function validProjectKeys(settings) {
+  const raw = Array.isArray(settings && settings.teamProjects) ? settings.teamProjects : [];
+  const out = [];
+  for (const x of raw) {
+    const u = String(x || '').trim().toUpperCase();
+    if ((PROJECTS_CFG[u] || BUILTIN_PROJECTS[u]) && !out.includes(u)) out.push(u);
+  }
+  const pk = String((settings && settings.projectKey) || 'PR-12').trim().toUpperCase();
+  const safe = (PROJECTS_CFG[pk] || BUILTIN_PROJECTS[pk]) ? pk : 'PR-12';
+  if (!out.includes(safe)) out.unshift(safe);
+  return out;
+}
+function teamProjectKeys(settings) { return validProjectKeys(settings || (typeof db !== 'undefined' ? db.settings : {})); }
+function teamAreaListFor(settings) {
+  const keys = teamProjectKeys(settings);
+  const out = [];
+  for (const k of keys) for (const a of projectAreaList(k)) if (!out.includes(a)) out.push(a);
+  return out;
+}
+function teamAreaList() { return teamAreaListFor(typeof db !== 'undefined' ? db.settings : {}); }
+function teamSupports3d(settings) {
+  return teamProjectKeys(settings || (typeof db !== 'undefined' ? db.settings : {})).some(k => projectSupports3d(k));
+}
 function projectDefaultAreaFor(key) {
   const p = projectCfg(key);
   const areas = Array.isArray(p.areas) ? p.areas : [];
@@ -215,12 +239,24 @@ function projectAreaPresetsFor(key) {
   const presets = (Array.isArray(p.areaPresets) && p.areaPresets.length) ? p.areaPresets : (p.areas || []);
   return presets.length ? presets.slice() : ['PR-12-M1', 'PR-12-M2', 'PR-12-M3', 'PR-12-M4', 'PR-12-M5'];
 }
-function projectGridLayouts(key) { return projectCfg(key).gridLayouts || {}; }
-function projectGridAxes(key) { return projectCfg(key).gridAxes || {}; }
+function projectGridLayouts(key) {
+  const k = String(key || currentProjectKey()).trim().toUpperCase();
+  const keys = (k === currentProjectKey()) ? teamProjectKeys() : [k];
+  const out = {};
+  for (const pk of keys) Object.assign(out, projectCfg(pk).gridLayouts || {});
+  return out;
+}
+function projectGridAxes(key) {
+  const k = String(key || currentProjectKey()).trim().toUpperCase();
+  const keys = (k === currentProjectKey()) ? teamProjectKeys() : [k];
+  const out = {};
+  for (const pk of keys) Object.assign(out, projectCfg(pk).gridAxes || {});
+  return out;
+}
 function currentProjectKey() { return projectKeyOf(typeof db !== 'undefined' && db ? db.settings : null); }
 function applyProjectUi() {
   const key = currentProjectKey();
-  const has3d = projectSupports3d(key);
+  const has3d = teamSupports3d();
   const tab = document.querySelector('.tab[data-view="model"]');
   if (tab) { tab.hidden = !has3d; if (!has3d) tab.classList.remove('active'); }
   const openBtn = document.querySelector('#openModelBtn');
@@ -236,7 +272,7 @@ function applyProjectUi() {
 function renderModelTabbar() {
   // 工人端「今日 / 选件 / 更多」中的 选件 是否显示由 applyProjectUi 控制。
   const tab = document.querySelector('.tab[data-view="model"]');
-  if (tab) tab.hidden = !projectSupports3d(currentProjectKey());
+  if (tab) tab.hidden = !teamSupports3d();
 }
 const RECOMMENDED_SETTINGS_REV = 'v1.14';
 const TASK_STATUS_OPTIONS = [
@@ -356,7 +392,7 @@ function modelAreaKeyFromText(text) {
   const up = String(text || '').trim().toUpperCase();
   const axes = projectGridAxes(currentProjectKey());
   const layouts = projectGridLayouts(currentProjectKey());
-  const keys = [...new Set([...projectAreaList(currentProjectKey()), ...Object.keys(axes), ...Object.keys(layouts)])];
+  const keys = [...new Set([...teamAreaList(), ...Object.keys(axes), ...Object.keys(layouts)])];
   const hit = keys.find(k => up === k.toUpperCase() || up.includes(k.toUpperCase()));
   if (hit) return hit;
   const m = up.match(/PR-\d+-M\d+/);
@@ -456,7 +492,9 @@ function normalizeSettings(raw) {
   s.taskPresets = normalizeTaskPresets(s.taskPresets);
   const pk = String(s.projectKey || 'PR-12').trim().toUpperCase();
   s.projectKey = PROJECTS_CFG[pk] ? pk : 'PR-12';
-  const pAreas = projectAreaList(s.projectKey);
+  const rawTPS = (Array.isArray(rawObj.teamProjects) ? rawObj.teamProjects : (Array.isArray(rawObj.projectKeys) ? rawObj.projectKeys : (Array.isArray(s.teamProjects) ? s.teamProjects : [])));
+  s.teamProjects = validProjectKeys({ projectKey: s.projectKey, teamProjects: rawTPS });
+  const pAreas = teamAreaListFor(s);
   const curRaw = String(rawObj.currentArea !== undefined ? rawObj.currentArea : s.currentArea || '').trim();
   if (pAreas.length) s.currentArea = pAreas.includes(curRaw) ? curRaw : projectDefaultAreaFor(s.projectKey);
   else s.currentArea = curRaw || projectDefaultAreaFor(s.projectKey);
@@ -472,6 +510,7 @@ function emptyDb() {
     settings: {
       team: '606',
       projectKey: 'PR-12',
+      teamProjects: ['PR-12'],
       template: DEFAULT_TEMPLATE,
       units: [...DEFAULT_UNITS],
       machineCatalog: DEFAULT_MACHINE_CATALOG.map(m => ({ ...m })),
@@ -3120,6 +3159,7 @@ function saveAllSettings(opts = {}) {
   const tc = collectTaskCatalogFromEditor();
   db.settings.team = team;
   db.settings.projectKey = newProject;
+  db.settings.teamProjects = [newProject];
   if (newProject !== oldProject) {
     db.settings.currentArea = projectDefaultAreaFor(newProject);
     db.settings.taskPresets = Object.assign({}, db.settings.taskPresets, { area: projectAreaPresetsFor(newProject) });
@@ -4092,7 +4132,7 @@ function greenSetForModel(model, installed) {
 
 function modelAreaId() {
   const pk = currentProjectKey();
-  const areas = projectAreaList(pk);
+  const areas = teamAreaList();
   const cur = String((db.settings && db.settings.currentArea) || '').trim();
   if (areas.length) return areas.includes(cur) ? cur : projectDefaultAreaFor(pk);
   return cur || projectDefaultAreaFor(pk);
@@ -5712,7 +5752,7 @@ async function loadModelForView() {
     if (prompt) prompt.hidden = true;
     const idx = await fetchModelIndex(false);
     let areas = idx.areas || [];
-    const allowed = projectAreaList(currentProjectKey());
+    const allowed = teamAreaList();
     if (allowed.length) areas = areas.filter(a => allowed.includes(String(a.id)));
     const want = modelAreaId();
     if (!want) throw new Error('当前项目未配置工段');
@@ -6483,7 +6523,7 @@ function renderModelSettingsPanel() {
   if (info) info.textContent = `当前工段：${cur}`;
   if (sel) {
     const cached = readLsJson(MODEL_INDEX_CACHE_KEY, { areas: [] });
-    const allowed = projectAreaList(currentProjectKey());
+    const allowed = teamAreaList();
     let areas = (cached && Array.isArray(cached.areas) && cached.areas.length) ? cached.areas.slice() : [];
     if (allowed.length) areas = areas.filter(a => allowed.includes(String(a.id)));
     if (allowed.length) for (const id of allowed) if (!areas.some(a => String(a.id) === id)) areas.push({ id, name: id });
@@ -6792,7 +6832,7 @@ function renderAreaSheet() {
   if (!list) return;
   const cur = modelAreaId();
   const cached = readLsJson(MODEL_INDEX_CACHE_KEY, { areas: [] });
-  const allowed = projectAreaList(currentProjectKey());
+  const allowed = teamAreaList();
   let areas = (cached && Array.isArray(cached.areas)) ? cached.areas.slice() : [];
   if (allowed.length) areas = areas.filter(a => allowed.includes(String(a.id)));
   if (allowed.length) for (const id of allowed) if (!areas.some(a => String(a.id) === id)) areas.push({ id, name: id });
@@ -9046,6 +9086,7 @@ function cloudBuildConfigPayload() {
     appVersion: APP_VERSION,
     team: st.team,
     projectKey: currentProjectKey(),
+    projectKeys: teamProjectKeys(db.settings),
     template: st.template,
     units: st.units,
     machineCatalog: st.machineCatalog,
@@ -9065,6 +9106,9 @@ function cloudApplyConfig(config, updatedAt, opts) {
   if (!opts2.projectOnly) keys.push('machineCatalog', 'workerNames');
   const patch = {};
   for (const k of keys) if (config[k] !== undefined) patch[k] = config[k];
+  const cfgProjects = Array.isArray(config.projectKeys) ? config.projectKeys : (Array.isArray(config.teamProjects) ? config.teamProjects : null);
+  if (cfgProjects) patch.teamProjects = cfgProjects;
+  else if (config.projectKey) patch.teamProjects = [config.projectKey];
   const merged = Object.assign({}, db.settings, patch, {
     theme: db.settings.theme, largeFont: db.settings.largeFont, currentArea: db.settings.currentArea
   });

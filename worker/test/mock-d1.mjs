@@ -104,7 +104,14 @@ class MockStmt {
       return { results: row ? [{ record_id: row.record_id }] : [] };
     }
     if (/^SELECT team_code FROM teams WHERE project_code = \?$/i.test(this.sql)) {
-      const rows = [...this.db.teams.values()].filter(t => (t.project_code || '') === this.args[0]).map(t => ({ team_code: t.team_code }));
+      const rows = [...this.db.teams.values()].filter(t => String(t.project_code || '').split(',').includes(String(this.args[0]))).map(t => ({ team_code: t.team_code }));
+      return { results: rows };
+    }
+    if (/area_corrections WHERE team_code = \? AND status = 'pending'/i.test(this.sql)) {
+      return { results: [] };
+    }
+    if (/^SELECT team_code, project_code FROM teams$/i.test(this.sql)) {
+      const rows = [...this.db.teams.values()].map(t => ({ team_code: t.team_code, project_code: t.project_code || '' }));
       return { results: rows };
     }
     throw new Error('mock unsupported all: ' + this.sql);

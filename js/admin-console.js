@@ -5,7 +5,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const DEFAULT_SERVER = 'https://workload-cloud.workload606.workers.dev';
 const ORG_SESSION_KEY = 'workload-org-session-v1';
 const ORG_URL_KEY = 'workload-org-url-v1';
-const ADMIN_VERSION = 'v1.27.0';
+const ADMIN_VERSION = 'v1.28.0';
 window.__ADMIN_VERSION = ADMIN_VERSION;
 
 const state = {
@@ -346,10 +346,11 @@ function openTeamEditor(code, presetProject) {
   codeInput.value = t ? t.teamCode : '';
   codeInput.disabled = !!t;
   $('#orgTeamNameInput').value = t ? (t.teamName || '') : '';
-  const sel = $('#orgTeamProject');
   const projects = state.overview.projects || [];
-  const chosen = t ? (t.projectCode || (state.overview.unassignedTeams || []).find(x => x.teamCode === t.teamCode)?.projectCode || '') : (presetProject || '');
-  sel.innerHTML = '<option value="">（不指定项目）</option>' + projects.map(p => `<option value="${esc(p.code)}" ${p.code === chosen ? 'selected' : ''}>${esc(p.code)} ${esc(p.name)}</option>`).join('');
+  let chosen = t ? (Array.isArray(t.projectCodes) && t.projectCodes.length ? t.projectCodes.slice() : [t.projectCode || '']) : (presetProject ? [presetProject] : []);
+  if (!chosen.length && t) chosen = ((state.overview.unassignedTeams || []).find(x => x.teamCode === t.teamCode)?.projectCodes) || [];
+  const box = $('#orgTeamProjects');
+  box.innerHTML = projects.length ? projects.map(p => `<label class="org-proj-check"><input type="checkbox" name="orgTeamProjectCheck" value="${esc(p.code)}" ${chosen.includes(p.code) ? 'checked' : ''}><span>${esc(p.code)} ${esc(p.name)}</span></label>`).join('') : '<span class="hint">暂无项目</span>';
   $('#orgTeamPassword').value = '';
   $('#orgTeamPasswordHint').textContent = t ? '留空则不修改本队管理口令（工人端「云同步」加入或修改本队设置时使用）。' : '新建施工队时设置本队管理口令，队技术员在工人端用它验证身份。';
   $('#orgTeamDeleteBtn').hidden = !t;
@@ -360,11 +361,11 @@ async function saveTeam() {
   const editing = state.editingTeam && state.editingTeam !== 'NEW';
   const teamCode = $('#orgTeamCode').value.trim();
   const teamName = $('#orgTeamNameInput').value.trim();
-  const projectCode = $('#orgTeamProject').value;
+  const projectCodes = [...document.querySelectorAll('input[name="orgTeamProjectCheck"]:checked')].map(x => x.value);
   const pw = $('#orgTeamPassword').value;
   if (!teamCode || /\s/.test(teamCode) || teamCode.length < 2) return toast('团队码需 2–40 位且不能含空格');
   if (pw && pw.length < 6) return toast('本队管理口令至少 6 位');
-  const body = { action: 'save', teamCode, teamName, projectCode };
+  const body = { action: 'save', teamCode, teamName, projectCodes };
   if (pw) body.adminPassword = pw;
   try {
     await api('/api/org/teams', { method: 'POST', body });
@@ -387,20 +388,24 @@ async function deleteTeam() {
 }
 function renderTeamList() {
   if (!state.overview) return;
-  const rows = [];
-  for (const p of state.overview.projects || []) for (const t of p.teams || []) rows.push(Object.assign({ projectName: p.name }, t));
-  for (const t of state.overview.unassignedTeams || []) rows.push(Object.assign({ projectCode: t.projectCode || '' }, t));
-  $('#orgTeamList').innerHTML = rows.length ? rows.map(t => `
+  const map = new Map();
+  for (const p of state.overview.projects || []) for (const t of p.teams || []) if (!map.has(t.teamCode)) map.set(t.teamCode, Object.assign({}, t));
+  for (const t of state.overview.unassignedTeams || []) if (!map.has(t.teamCode)) map.set(t.teamCode, Object.assign({}, t));
+  const rows = [...map.values()];
+  const projNames = codes => (codes && codes.length ? codes.map(c => ((state.overview.projects || []).find(p => p.code === c) || {}).name || c).join('、') : '未分配');
+  $('#orgTeamList').innerHTML = rows.length ? rows.map(t => {
+    const codes = Array.isArray(t.projectCodes) && t.projectCodes.length ? t.projectCodes : (t.projectCode ? [t.projectCode] : []);
+    return `
     <div class="org-row">
       <div class="org-row-main">
         <div class="org-row-title">${esc(t.teamName || (t.teamCode + '队'))} <span class="tag">团队码 ${esc(t.teamCode)}</span></div>
-        <div class="org-row-sub">项目：${esc(t.projectCode ? ((state.overview.projects || []).find(p => p.code === t.projectCode) || {}).name || t.projectCode : '未分配')} · 待审 ${t.pending || 0} · 正式 ${t.formal || 0}${t.hasLegacyConfig ? ' · 有旧版云端配置' : ''}</div>
+        <div class="org-row-sub">项目：${esc(projNames(codes))} · 待审 ${t.pending || 0} · 正式 ${t.formal || 0}${t.hasLegacyConfig ? ' · 有旧版云端配置' : ''}</div>
       </div>
       <div class="org-row-actions">
         <button type="button" class="btn mini" data-org-act="edit-team" data-code="${esc(t.teamCode)}">编辑</button>
         <button type="button" class="btn mini" data-org-act="review-team" data-code="${esc(t.teamCode)}">审核</button>
       </div>
-    </div>`).join('') : '<div class="org-empty">还没有施工队。先在「项目管线」建项目，再点「+ 新建施工队」。</div>';
+    </div>`; }).join('') : '<div class="org-empty">还没有施工队。先在「项目管线」建项目，再点「+ 新建施工队」。</div>';
 }
 
 /* ---------- 审核 ---------- */

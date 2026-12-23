@@ -10,9 +10,9 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="项目部管理端">
   <link rel="apple-touch-icon" href="./icon-192.png">
-  <link rel="stylesheet" href="./css/style.css?v=1.27.0">
-  <link rel="stylesheet" href="./css/report.css?v=1.27.0">
-  <link rel="stylesheet" href="./css/admin.css?v=1.27.0">
+  <link rel="stylesheet" href="./css/style.css?v=1.28.0">
+  <link rel="stylesheet" href="./css/report.css?v=1.28.0">
+  <link rel="stylesheet" href="./css/admin.css?v=1.28.0">
 </head>
 <body data-role="admin" class="admin-console">
   <!-- 项目部登录 -->
@@ -108,7 +108,7 @@
           <div class="org-form-grid">
             <label class="field"><span>团队码（工人端输入，如 606）</span><input type="text" id="orgTeamCode" maxlength="40" placeholder="606" autocomplete="off"></label>
             <label class="field"><span>施工队名称</span><input type="text" id="orgTeamNameInput" maxlength="80" placeholder="例如 606队"></label>
-            <label class="field"><span>所属项目 / 管线</span><select id="orgTeamProject"></select></label>
+            <div class="field"><span>所属项目 / 管线（可多选）</span><div class="org-project-checks" id="orgTeamProjects"></div></div>
           </div>
           <label class="field"><span>本队管理口令（留空则不修改；至少 6 位）</span><input type="password" id="orgTeamPassword" placeholder="队技术员登录/管理本队用" autocomplete="new-password"></label>
           <p class="hint" id="orgTeamPasswordHint"></p>
@@ -241,11 +241,11 @@
   </div>
 
   <div id="orgToast" class="toast" hidden></div>
-  <script src="./vendor/three.min.js?v=1.27.0"></script>
-  <script src="./js/part-areas.js?v=1.27.0"></script>
+  <script src="./vendor/three.min.js?v=1.28.0"></script>
+  <script src="./js/part-areas.js?v=1.28.0"></script>
   <script src="./js/report-tools.js"></script>
   <script src="./js/report-view.js"></script>
   <script src="./js/org-area-audit.js"></script>
-  <script type="module" src="./js/admin-console.js?v=1.27.0"></script>
+  <script type="module" src="./js/admin-console.js?v=1.28.0"></script>
 </body>
 </html>
