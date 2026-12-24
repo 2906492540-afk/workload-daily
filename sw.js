@@ -1,4 +1,4 @@
-const VERSION = 'v1.28.3';
+const VERSION = 'v1.28.4';
 const CACHE = 'workload-' + VERSION;
 
 const ASSETS = [
@@ -68,27 +68,33 @@ self.addEventListener('fetch', event => {
   // v1.19.0: API 请求（审核状态/日报列表等）永远走网络，绝不能被 SW 缓存成旧状态
   if (url.pathname.indexOf('/api/') !== -1) return;
 
-  // v1.25.0: 页面与静态资源改 network-first —— 有网永远取最新版，离线回退缓存；
-  // 解决旧版 cache-first(ignoreSearch) 把管理端/工人端卡在旧 HTML/JS 的问题。
-  event.respondWith(
-    fetch(req, { cache: 'no-store' }).then(resp => {
-      if (resp && resp.ok && resp.type === 'basic') {
-        const copy = resp.clone();
-        caches.open(CACHE).then(cache => cache.put(req, copy)).catch(() => {});
-      }
-      return resp;
-    }).catch(() => {
-      return caches.match(req, { ignoreSearch: true }).then(cached => {
-        if (cached) return cached;
-        if (req.mode === 'navigate') {
-          return caches.match(/admin\.html$/.test(url.pathname) ? './admin.html' : './index.html');
-        }
-        return new Response('离线状态下无法加载此资源', {
-          status: 503,
-          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
-        });
-      });
-    })
-  );
+  // v1.28.4: 静态资源改回 stale-while-revalidate —— 有缓存立即返回（打开秒开），
+  // 后台静默拉最新写回缓存；无缓存才等网络。版本检查/模型/api 已在上面排除，永远走网络。
+  const cacheKey = url.origin + url.pathname;
+  const cacheP = caches.open(CACHE);
+  const cachedP = cacheP.then(cache => cache.match(req, { ignoreSearch: true })).catch(() => null);
+  const netP = fetch(req, { cache: 'reload' }).then(resp => {
+    if (resp && resp.ok && resp.type === 'basic') {
+      const copy = resp.clone();
+      cacheP.then(cache => cache.put(cacheKey, copy)).catch(() => {});
+    }
+    return resp;
+  });
+  event.waitUntil(netP.catch(() => {}));
+  event.respondWith((async () => {
+    const cached = await cachedP;
+    if (cached) return cached;
+    try {
+      const resp = await netP;
+      if (resp && resp.ok) return resp;
+    } catch (e) {}
+    if (req.mode === 'navigate') {
+      const fallback = await cacheP.then(cache => cache.match(/admin\.html$/.test(url.pathname) ? './admin.html' : './index.html')).catch(() => null);
+      if (fallback) return fallback;
+    }
+    return new Response('离线状态下无法加载此资源', {
+      status: 503,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+    });
+  })());
 });
-

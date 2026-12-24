@@ -5,7 +5,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const DEFAULT_SERVER = 'https://workload-cloud.workload606.workers.dev';
 const ORG_SESSION_KEY = 'workload-org-session-v1';
 const ORG_URL_KEY = 'workload-org-url-v1';
-const ADMIN_VERSION = 'v1.28.3';
+const ADMIN_VERSION = 'v1.28.4';
 window.__ADMIN_VERSION = ADMIN_VERSION;
 
 const state = {
@@ -587,6 +587,22 @@ function renderRecords() {
   </div>`).join('');
 }
 
+let threeLoaderPromise = null;
+function ensureThree() {
+  if (window.THREE) return Promise.resolve(window.THREE);
+  if (!threeLoaderPromise) {
+    threeLoaderPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = './vendor/three.min.js';
+      s.async = true;
+      s.onload = () => { if (window.THREE) resolve(window.THREE); else { threeLoaderPromise = null; reject(new Error('3D 组件加载失败，请刷新重试')); } };
+      s.onerror = () => { threeLoaderPromise = null; s.remove(); reject(new Error('3D 组件加载失败，请检查网络后重试')); };
+      document.head.appendChild(s);
+    });
+  }
+  return threeLoaderPromise;
+}
+
 /* ---------- 3D 选件式审核查看（v1.25.0） ---------- */
 let viewer = null;
 function parseGLB(buffer) {
@@ -1118,8 +1134,11 @@ async function open3DScene(opt) {
   } else { cEl.hidden = true; cEl.innerHTML = ''; }
   state.cur3D = opt.context || null;
   const canvas = $('#org3dCanvas');
-  const TH = window.THREE;
-  if (!TH) { $('#org3dFoot').textContent = '3D 组件未加载，请刷新页面重试'; return; }
+  let TH = window.THREE;
+  if (!TH) {
+    try { TH = await ensureThree(); }
+    catch (e) { $('#org3dFoot').textContent = (e && e.message) || '3D 组件加载失败'; return; }
+  }
   try {
     const md = await loadModelData(opt.area);
     if (!md) throw new Error('该工段的 3D 模型文件不存在（未上传模型包）');
@@ -1414,7 +1433,7 @@ async function init() {
     unassigned: () => state.overview && state.overview.unassignedTeams || [],
     formal: fetchFormalRecords, api, ask: askDialog, toast,
     changed: async () => { state.cum.loadedAt = 0; try { await refreshOverview(false); } catch (e) {} },
-    goReview: () => showTab('review')
+    goReview: () => { state.reviewProject = ''; state.reviewTeam = ''; state.reviewStatus = 'pending'; showTab('review'); }
   });
   state.server = '';
   try { state.server = localStorage.getItem(ORG_URL_KEY) || DEFAULT_SERVER; } catch (e) { state.server = DEFAULT_SERVER; }

@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.28.3';
+const APP_VERSION = 'v1.28.4';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
@@ -1384,7 +1384,7 @@ function scheduleDraft() {
   state.dirty = true;
   updateLastSaved();
   clearTimeout(draftTimer);
-  draftTimer = setTimeout(savingDraftNow, 350);
+  draftTimer = setTimeout(savingDraftNow, 700);
 }
 
 function prevRecord(date) {
@@ -3942,7 +3942,7 @@ function bindEvents() {
   });
 }
 
-function updateNetBadge() {
+function updateNetBadge(skipCloud) {
   const el = $('#netBadge');
   if (!el) return;
   if (navigator.onLine) {
@@ -3953,7 +3953,7 @@ function updateNetBadge() {
     el.classList.add('offline');
   }
   updateCloudPill();
-  if (navigator.onLine && cloudConfigured()) cloudAutoSync({ silent: true });
+  if (!skipCloud && navigator.onLine && cloudConfigured()) cloudAutoSync({ silent: true });
 }
 
 function initKeyboardGuard() {
@@ -3991,6 +3991,26 @@ function registerSW() {
   };
   if (document.readyState === 'complete') register();
   else window.addEventListener('load', register);
+}
+
+/* ================= v1.28.4: 3D 组件按需加载（启动时不再下载/解析 600KB three.js） ================= */
+let threeLoaderPromise = null;
+function ensureThree() {
+  if (window.THREE) return Promise.resolve(window.THREE);
+  if (!threeLoaderPromise) {
+    threeLoaderPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = './vendor/three.min.js';
+      s.async = true;
+      s.onload = () => {
+        if (window.THREE) resolve(window.THREE);
+        else { threeLoaderPromise = null; reject(new Error('3D 组件加载失败，请刷新重试')); }
+      };
+      s.onerror = () => { threeLoaderPromise = null; s.remove(); reject(new Error('3D 组件加载失败，请检查网络后重试')); };
+      document.head.appendChild(s);
+    });
+  }
+  return threeLoaderPromise;
 }
 
 /* ================= 3D 模型选件（v1.5） ================= */
@@ -6068,6 +6088,8 @@ async function openModelView() {
     toast('当前项目未配置 3D 模型，请直接在 工程量 / 工序任务 里填写');
     return;
   }
+  try { await ensureThree(); }
+  catch (e) { toast(e.message || '3D 组件加载失败'); return; }
   state.view = 'model';
   $$('.tab').forEach(btn => btn.classList.toggle('active', btn.dataset.view === 'model'));
   const moreBtn = $('#moreBtn'); if (moreBtn) moreBtn.classList.remove('active');
@@ -8932,7 +8954,9 @@ async function cloudRefreshStatuses() {
   if (!cloudConfigured()) return null;
   const previous = cloudReviewMap(), map = { ...previous }, details = cloudDetails();
   const uploaded = cloudUploadedMap(), confirmedAt = new Date().toISOString();
-  const ids = (db.records || []).map(r => r && r.id).filter(Boolean);
+  // v1.28.4: 只向云端查询本机已上传过或已有审核状态的记录，避免每次启动把全部本地记录都 POST 一遍
+  const ids = (db.records || []).map(r => r && r.id).filter(id => id && (uploaded[id] || previous[id]));
+  if (!ids.length) return { items: [] };
   // Preserve the local copy's last known base before refreshing server status.
   for (const id of ids) {
     if (!uploaded[id] || details[id]) continue;
@@ -9329,6 +9353,7 @@ async function cloudUploadPending(manual, onlyId) {
   return { uploaded, total: pending.length, blocked };
 }
 
+let cloudLastFullSyncAt = 0;
 async function cloudAutoSync(opts) {
   opts = opts || {};
   if (!cloudConfigured()) { updateCloudPill(); return { ok: false, error: '未配置云端同步' }; }
@@ -9336,27 +9361,34 @@ async function cloudAutoSync(opts) {
   if (!IS_WORKER && !opts.manual) { updateCloudPill(); return { ok: true, uploaded: 0, total: 0, manualSkipped: true }; }
   if (cloudSyncing) { cloudResyncQueued = true; return { ok: false, queued: true }; }
   if (!navigator.onLine) { updateCloudPill(); return { ok: false, error: '当前离线，日报已存本机，联网后会自动上传' }; }
+  // v1.28.4: 非手动自动同步做节流，避免回前台/联网/保存草稿反复全量拉取
+  if (!opts.manual && !opts.uploadOnly) {
+    const now = Date.now();
+    if (cloudLastFullSyncAt && now - cloudLastFullSyncAt < 15000) {
+      updateCloudPill();
+      return { ok: true, skipped: true, uploaded: 0, total: 0 };
+    }
+    cloudLastFullSyncAt = now;
+  }
   cloudSyncing = true;
   cloudLastError = '';
   updateCloudPill();
   let uploaded = 0, total = 0, changedConfig = false, cfgError = '';
   try {
-    if (IS_WORKER) {
+    if (IS_WORKER && !opts.uploadOnly) {
       try { changedConfig = await cloudPullConfigWorker(); }
       catch (e) { cfgError = e.message || '云端配置拉取失败'; }
-    }
-    if (IS_WORKER) {
-      try { await cloudRefreshStatuses(); } catch {}
-      try { await cloudFetchFormal(); } catch {}
+      // 状态与正式版清单并行拉取，只拉一次
+      await Promise.allSettled([cloudRefreshStatuses(), cloudFetchFormal()]);
     }
     const r = await cloudUploadPending(false, opts.onlyId);
     uploaded = r.uploaded; total = r.total;
     if (r.blocked) cloudLastError = '有 ' + r.blocked + ' 份日报需要核对后重新提交';
     if (IS_WORKER) {
-      try { await cloudRefreshStatuses(); } catch (e) {}
-      try { await cloudFetchFormal(); } catch (e) {}
-      try { if (state.form) refreshTodayUI(); } catch (e) {}
-    } else {
+      // 刚提交的是待审核数据，不会改变正式版，因此上传后不再重复拉 /api/formal
+      if (uploaded > 0) { try { await cloudRefreshStatuses(); } catch (e) {} }
+      if (state.form && (uploaded > 0 || changedConfig)) { try { refreshTodayUI(); } catch (e) {} }
+    } else if (!opts.uploadOnly) {
       try { await cloudFetchFormal(); } catch (e) {}
     }
     const c = cloudCfg();
@@ -9371,7 +9403,7 @@ async function cloudAutoSync(opts) {
   }
   if (cloudResyncQueued) {
     cloudResyncQueued = false;
-    setTimeout(() => { cloudAutoSync({ silent: true }); }, 300);
+    setTimeout(() => { cloudAutoSync({ silent: true, uploadOnly: !!opts.uploadOnly }); }, 300);
   }
   return { ok: !cloudLastError, uploaded, total, changedConfig, cfgError, error: cloudLastError };
 }
@@ -9379,7 +9411,7 @@ async function cloudAutoSync(opts) {
 function cloudAfterLocalSave() {
   try {
     updateCloudPill();
-    if (IS_WORKER && cloudConfigured() && navigator.onLine) cloudAutoSync({ silent: true });
+    if (IS_WORKER && cloudConfigured() && navigator.onLine) cloudAutoSync({ silent: true, uploadOnly: true });
   } catch (e) {}
 }
 
@@ -9565,11 +9597,17 @@ function initCloudUi() {
   updateCloudPill();
   const invited = cloudInitFromUrl();
   if (!invited && cloudConfigured() && navigator.onLine) {
-    setTimeout(() => {
+    // v1.28.4: 等首屏渲染完、浏览器空闲时再后台同步，不拖慢打开速度
+    const kick = () => {
       updateCloudPill();
       if (IS_WORKER) cloudAutoSync({ silent: true });
       else cloudFetchFormal().catch(() => {});
-    }, 350);
+    };
+    setTimeout(() => {
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(kick, { timeout: 2500 });
+      } else kick();
+    }, 1200);
   }
 }
 
@@ -10150,7 +10188,7 @@ function init() {
   initKeyboardGuard();
   applyDisplayPrefs();
   syncSettingsUI();
-  updateNetBadge();
+  updateNetBadge(true);
   loadToday(isoDate());
   showView('today');
   try { loadProjectsConfig(); } catch (e) {}
