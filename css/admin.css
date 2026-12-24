@@ -272,3 +272,15 @@ body.admin-console { background: #eef2f0; }
 .audit-bulk { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:4px 0 12px; }
 .audit-bulk .hint { margin:0; flex:1 1 220px; }
 .audit-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+
+/* v1.28.3: 历史数据核对 — 每份日报可折叠；提交后提示与定位更清楚 */
+details.org-rec { display: block; }
+.audit-rec > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.audit-rec > summary::-webkit-details-marker { display: none; }
+.audit-rec > summary::after { content: '展开'; margin-left: auto; font-size: 12px; color: var(--brand-2); font-weight: 600; }
+.audit-rec[open] > summary::after { content: '收起'; }
+.audit-rec-summary b { font-size: 14px; }
+.audit-rec-count { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #fff3dd; color: #8a4b05; font-weight: 600; }
+.audit-rec-summary .hint { margin: 0; }
+.audit-rec-body { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line); max-height: 58vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.audit-bulk .btn { flex: none; }

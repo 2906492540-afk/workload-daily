@@ -65,32 +65,40 @@
     list.innerHTML = visible.length ? ('<div class="audit-bulk">' +
         (bulkCount ? '<button type="button" class="btn mini" id="auditBulkSelect">全选可确认项（编号唯一 ' + bulkCount + ' 项）</button>' +
           '<button type="button" class="btn mini" id="auditBulkClear">清除勾选</button>' : '') +
+        '<button type="button" class="btn mini" id="auditExpandAll">展开全部</button>' +
+        '<button type="button" class="btn mini" id="auditCollapseAll">折叠全部</button>' +
         '<span class="hint">带「项目内模型编号唯一」的项可以直接全选；标「多个工段均可能匹配」的项需人工核实。</span></div>') +
       visible.map((f, n) => {
       const r = f.record, actionable = f.issues.filter(i => i.toAreaId);
       const busy = r.submissionStatus === 'pending' || r.submissionStatus === 'rejected';
       const quick = actionable.filter(i => i.reason === '项目内模型编号唯一').length;
-      return '<article class="org-rec"><b>' + e(r.date + ' · ' + r.teamName + ' · ' + r.projectCode) + '</b>' +
-        '<p class="hint">正式版 v' + e(r.version) + (busy ? ' · 已有待处理修改' : '') + '</p>' +
+      return '<details class="org-rec audit-rec"><summary class="audit-rec-summary">' +
+        '<b>' + e(r.date + ' · ' + r.teamName + ' · ' + r.projectCode) + '</b>' +
+        '<span class="audit-rec-count">需修正 ' + f.issues.length + ' 项</span>' +
+        '<span class="hint">正式版 v' + e(r.version) + (busy ? ' · 已有待处理修改' : '') + '</span></summary>' +
+        '<div class="audit-rec-body">' +
         f.issues.map(i => '<div class="audit-issue">' + (i.toAreaId ?
           '<label><input type="checkbox" data-audit-index="' + i.index + '" data-audit-unique="' + (i.reason === '项目内模型编号唯一' ? '1' : '0') + '" ' + (busy ? 'disabled' : '') + '> ' : '<span>') +
           e(V.issueText(i, weight)) + (i.toAreaId ? '</label>' : '</span>') + '</div>').join('') +
         '<div class="audit-actions">' +
         (quick ? '<button type="button" class="btn mini" data-audit-selectall="' + n + '" ' + (busy ? 'disabled' : '') + '>全选可确认项（' + quick + '）</button>' : '') +
         (actionable.length ? '<button type="button" class="btn mini primary" data-audit-submit="' + n + '" ' + (busy ? 'disabled' : '') + '>提交勾选的修正</button>' : '') +
-        '</div></article>';
+        '</div></div></details>';
     }).join('') : '<div class="org-empty">没有符合条件的异常或重复编号。</div>';
     list.querySelectorAll('[data-audit-submit]').forEach(btn => btn.onclick = () => submit(visible[Number(btn.dataset.auditSubmit)], btn));
     list.querySelectorAll('[data-audit-selectall]').forEach(btn => btn.onclick = () => {
-      const art = btn.closest('article');
+      const art = btn.closest('.audit-rec');
       art.querySelectorAll('[data-audit-index][data-audit-unique="1"]').forEach(c => { c.checked = true; });
     });
     const bulkSelect = $('#auditBulkSelect'), bulkClear = $('#auditBulkClear');
     if (bulkSelect) bulkSelect.onclick = () => list.querySelectorAll('[data-audit-index][data-audit-unique="1"]').forEach(c => { c.checked = true; });
     if (bulkClear) bulkClear.onclick = () => list.querySelectorAll('[data-audit-index]').forEach(c => { c.checked = false; });
+    const expandAll = $('#auditExpandAll'), collapseAll = $('#auditCollapseAll');
+    if (expandAll) expandAll.onclick = () => list.querySelectorAll('details.audit-rec').forEach(d => { d.open = true; });
+    if (collapseAll) collapseAll.onclick = () => list.querySelectorAll('details.audit-rec').forEach(d => { d.open = false; });
   }
   async function submit(f, btn) {
-    const checks = [...btn.closest('article').querySelectorAll('[data-audit-index]:checked')];
+    const checks = [...btn.closest('.audit-rec').querySelectorAll('[data-audit-index]:checked')];
     const ids = new Set(checks.map(c => Number(c.dataset.auditIndex)));
     const changes = f.issues.filter(i => i.toAreaId && ids.has(i.index))
       .map(({ index, partId, fromAreaId, toAreaId }) => ({ index, partId, fromAreaId, toAreaId }));
@@ -98,13 +106,18 @@
     const key = JSON.stringify([f.record.teamCode, f.record.recordId, f.record.version, changes]);
     if (!requestIds.has(key)) requestIds.set(key, root.crypto && crypto.randomUUID ? crypto.randomUUID() : 'area-' + Date.now() + '-' + Math.random().toString(36).slice(2));
     const body = { requestId: requestIds.get(key), teamCode: f.record.teamCode, recordId: f.record.recordId, baseVersion: f.record.version, changes };
-    const message = changes.map(c => c.partId + ' · ' + (c.fromAreaId || '未归属') + ' → ' + c.toAreaId).join('\n');
-    const res = await deps.ask({ title: '确认提交修正稿', okText: '提交审核',
-      body: message + '\n\n正式版在审核通过前保持不变。',
+    const shown = changes.slice(0, 12).map(c => c.partId + ' · ' + (c.fromAreaId || '未归属') + ' → ' + c.toAreaId);
+    const more = changes.length > shown.length ? '\n… 另有 ' + (changes.length - shown.length) + ' 项' : '';
+    const message = '共 ' + changes.length + ' 项工段修正：\n' + shown.join('\n') + more + '\n\n正式版在审核通过前保持不变，提交后请到「审核」里通过。';
+    const res = await deps.ask({ title: '确认提交修正稿', okText: '提交审核（' + changes.length + ' 项）',
+      body: message,
       onOk: () => deps.api('/api/org/area-corrections', { method: 'POST', body }) });
     if (res && res.ok) {
-      requestIds.delete(key); deps.toast('修正稿已进入待审核，请到「审核」里通过后生效'); deps.changed(); await load();
-      if ($('#auditHistory').open) await history();
+      requestIds.delete(key);
+      deps.toast('修正稿已进入待审核，正在打开审核页…');
+      try { if (deps.changed) await deps.changed(); } catch (err) {}
+      if (deps.goReview) deps.goReview();
+      else { await load(); if ($('#auditHistory').open) await history(); }
     }
   }
   async function history() {

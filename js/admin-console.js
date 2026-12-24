@@ -5,7 +5,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const DEFAULT_SERVER = 'https://workload-cloud.workload606.workers.dev';
 const ORG_SESSION_KEY = 'workload-org-session-v1';
 const ORG_URL_KEY = 'workload-org-url-v1';
-const ADMIN_VERSION = 'v1.28.2';
+const ADMIN_VERSION = 'v1.28.3';
 window.__ADMIN_VERSION = ADMIN_VERSION;
 
 const state = {
@@ -15,8 +15,8 @@ const state = {
   reviewProject: '', reviewTeam: '', reviewStatus: 'pending',
   recProject: '', recTeam: '', recSearch: '',
   reviewRecords: [], countInfo: {},
-  cum: { loading: false, loadedAt: 0, error: '', projects: {}, installedByArea: {} },
-  modelCache: new Map(), cur3D: null
+  cum: { loading: false, loadedAt: 0, error: '', progress: '', projects: {}, installedByArea: {} },
+  modelCache: new Map(), modelPartsCache: new Map(), cur3D: null
 };
 
 /* ---------- 基础 ---------- */
@@ -770,19 +770,39 @@ function setupPointerRotate(canvas) {
 function partAreaOfAdmin(p, recordAreas = []) {
   return window.resolvePartArea(p, recordAreas);
 }
+function fetchWithTimeout(url, options = {}, ms = 25000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  return fetch(url, { ...options, signal: ctrl.signal }).finally(() => clearTimeout(timer));
+}
+// 累计统计只需要 parts.json（清单小）；不拉 model.glb，且允许浏览器/http 缓存复用
+async function loadModelParts(area) {
+  const key = String(area || '');
+  if (state.modelPartsCache.has(key)) return state.modelPartsCache.get(key);
+  const promise = (async () => {
+    try {
+      const res = await fetchWithTimeout(`./models/${encodeURIComponent(key)}/parts.json`, {}, 20000);
+      if (!res.ok) return null;
+      const partsJson = await res.json();
+      const byId = new Map((partsJson.parts || []).map(p => [String(p.id), p]));
+      return { area: key, partsJson, byId };
+    } catch (e) { return null; }
+  })();
+  state.modelPartsCache.set(key, promise);
+  return promise;
+}
 async function loadModelData(area) {
   const key = String(area || '');
   if (state.modelCache.has(key)) return state.modelCache.get(key);
   const promise = (async () => {
-    const [partsRes, glbRes] = await Promise.all([
-      fetch(`./models/${encodeURIComponent(key)}/parts.json`, { cache: 'no-store' }),
-      fetch(`./models/${encodeURIComponent(key)}/model.glb`, { cache: 'no-store' })
+    const [md, glbRes] = await Promise.all([
+      loadModelParts(key),
+      fetchWithTimeout(`./models/${encodeURIComponent(key)}/model.glb`, {}, 60000).catch(() => null)
     ]);
-    if (!partsRes.ok || !glbRes.ok) return null;
-    const partsJson = await partsRes.json();
-    const byId = new Map((partsJson.parts || []).map(p => [String(p.id), p]));
-    const glb = parseGLB(await glbRes.arrayBuffer());
-    return { area: key, partsJson, byId, glb };
+    if (!md || !glbRes || !glbRes.ok) return null;
+    let glb;
+    try { glb = parseGLB(await glbRes.arrayBuffer()); } catch (e) { return null; }
+    return { area: key, partsJson: md.partsJson, byId: md.byId, glb };
   })();
   state.modelCache.set(key, promise);
   return promise;
@@ -791,7 +811,7 @@ async function loadModelData(area) {
 async function loadCumulative(force = false) {
   if (!force && state.cum.loadedAt) return;
   if (state.cum.loading) return;
-  state.cum.loading = true; state.cum.error = '';
+  state.cum.loading = true; state.cum.error = ''; state.cum.progress = '正在按正式版日报计算累计进度…';
   renderCumulative();
   try {
     const [ov, data] = await Promise.all([
@@ -802,6 +822,26 @@ async function loadCumulative(force = false) {
     const recs = Array.isArray(data.records) ? data.records : [];
     const teamProject = {};
     for (const p of (ov.projects || [])) for (const t of (p.teams || [])) if (t && t.teamCode) teamProject[String(t.teamCode)] = p;
+    // 并行预取所有工段的 parts.json（只读清单，最多几百 KB/个），并显示进度
+    const allAreas = [];
+    for (const proj of (ov.projects || [])) {
+      for (const a of ((proj.config && Array.isArray(proj.config.areas)) ? proj.config.areas : [])) {
+        const id = String(a && a.id || '').trim();
+        if (id && !allAreas.includes(id)) allAreas.push(id);
+      }
+    }
+    const partsMap = {}; const failedParts = new Set(); let partsDone = 0;
+    const updateProgress = () => {
+      state.cum.progress = '正在读取工段模型清单 ' + partsDone + '/' + allAreas.length + '…';
+      if (state.cum.loading && !state.cum.loadedAt) renderCumulative();
+    };
+    updateProgress();
+    const getParts = (typeof loadModelParts === 'function') ? loadModelParts : loadModelData;
+    await Promise.all(allAreas.map(async id => {
+      const md = await getParts(id);
+      if (md) partsMap[id] = md; else failedParts.add(id);
+      partsDone++; updateProgress();
+    }));
     const res = {}; const installedByArea = {};
     for (const proj of (ov.projects || [])) {
       const areas = (proj.config && Array.isArray(proj.config.areas)) ? proj.config.areas : [];
@@ -821,7 +861,7 @@ async function loadCumulative(force = false) {
         const areaId = String(a && a.id || '').trim();
         if (!areaId) continue;
         const aName = String((a && a.name) || areaId);
-        const md = await loadModelData(areaId);
+        const md = partsMap[areaId] || null;
         let totalParts = 0, installedCount = 0, doneTon = 0, planTon = Number(a && a.totalTon) || 0, hasModel = !!md;
         if (md) {
           const parts = md.partsJson.parts || [];
@@ -883,7 +923,7 @@ async function loadCumulative(force = false) {
         }
         const pct = planTon > 0 ? Math.max(0, Math.min(100, doneTon / planTon * 100)) : 0;
         totalDone += doneTon; totalPlan += planTon;
-        areaRows.push({ id: areaId, name: aName, hasModel, totalParts, installedCount, doneTon, planTon, pct });
+        areaRows.push({ id: areaId, name: aName, hasModel, modelFailed: failedParts.has(areaId), totalParts, installedCount, doneTon, planTon, pct });
       }
       res[proj.code] = {
         code: proj.code, name: proj.name, totalDone, totalPlan, unresolvedPartCount,
@@ -894,6 +934,7 @@ async function loadCumulative(force = false) {
     state.cum.projects = res;
     state.cum.installedByArea = installedByArea;
     state.cum.loadedAt = Date.now();
+    state.cum.progress = '';
   } catch (e) {
     state.cum.error = e && e.message ? e.message : String(e);
   }
@@ -903,8 +944,8 @@ async function loadCumulative(force = false) {
 
 function renderCumulative() {
   const el = $('#orgCumulative'); if (!el) return;
-  if (state.cum.loading && !state.cum.loadedAt) { el.innerHTML = '<div class="org-empty">正在按正式版日报计算累计进度…</div>'; return; }
-  if (state.cum.error) { el.innerHTML = `<div class="org-empty">累计统计失败：${esc(state.cum.error)}</div>`; return; }
+  if (state.cum.loading && !state.cum.loadedAt) { el.innerHTML = '<div class="org-empty">' + esc(state.cum.progress || '正在按正式版日报计算累计进度…') + '</div>'; return; }
+  if (state.cum.error) { el.innerHTML = `<div class="org-empty">累计统计失败：${esc(state.cum.error)} <button type="button" class="btn mini" id="orgCumRetry">重试</button></div>`; const rb = $('#orgCumRetry'); if (rb) rb.onclick = () => { state.cum.error = ''; state.cum.loadedAt = 0; loadCumulative(true); }; return; }
   const projects = Object.values(state.cum.projects || {});
   if (!projects.length) { el.innerHTML = '<div class="org-empty">还没有可统计的项目（需先配置工程区域并同步模型）。</div>'; return; }
   el.innerHTML = projects.map(p => `
@@ -921,7 +962,8 @@ function renderCumulative() {
             ${a.hasModel ? `<div class="org-cum-bar"><i style="width:${a.pct.toFixed(1)}%"></i></div>
             <div class="org-cum-aval">${a.doneTon.toFixed(2)} / ${a.planTon.toFixed(2)} t（${a.pct.toFixed(1)}%）· 已装 ${a.installedCount}/${a.totalParts} 件</div>
             <button type="button" class="btn mini" data-org-act="cum-3d" data-project="${esc(p.code)}" data-area="${esc(a.id)}">3D 看累计</button>`
-            : `<div class="org-cum-aval">暂无 3D 模型（已报 ${a.installedCount} 项工程量）</div>`}
+            : (a.modelFailed ? `<div class="org-cum-aval">模型清单读取失败或超时（可点「刷新累计」重试）</div>`
+            : `<div class="org-cum-aval">暂无 3D 模型（已报 ${a.installedCount} 项工程量）</div>`)}
           </div>`).join('') : '<div class="org-empty">该项目还没有配置工程区域</div>'}
       </div>
     </div>`).join('');
@@ -1371,7 +1413,8 @@ async function init() {
     projects: () => state.overview && state.overview.projects || [],
     unassigned: () => state.overview && state.overview.unassignedTeams || [],
     formal: fetchFormalRecords, api, ask: askDialog, toast,
-    changed: () => { state.cum.loadedAt = 0; }
+    changed: async () => { state.cum.loadedAt = 0; try { await refreshOverview(false); } catch (e) {} },
+    goReview: () => showTab('review')
   });
   state.server = '';
   try { state.server = localStorage.getItem(ORG_URL_KEY) || DEFAULT_SERVER; } catch (e) { state.server = DEFAULT_SERVER; }
