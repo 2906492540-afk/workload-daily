@@ -27,7 +27,7 @@ const payload = { date: '2026-12-14', team: '606', parts: picked };
 const changes = picked.map((p, i) => ({ index: i, partId: p.id, fromAreaId: '', toAreaId: 'PR-12-M2' }));
 const areasCfg = JSON.stringify({ areas });
 
-async function call(changesIn) {
+async function call(changesIn, subRow = null) {
   let inserts = 0;
   const stmt = (kind) => ({ kind, values: null, bind(...v) { this.values = v; return this; }, async first() { return null; }, async all() { return { results: [] }; }, async run() { return { meta: { changes: 1 } }; } });
   const env = { DB: {
@@ -35,7 +35,7 @@ async function call(changesIn) {
       if (sql.includes('SELECT config_json FROM projects')) { const s = stmt('proj'); s.first = async () => ({ config_json: areasCfg }); return s; }
       if (sql.includes('SELECT * FROM area_corrections')) return stmt('prior');
       if (sql.includes('SELECT * FROM formal_records')) { const s = stmt('formal'); s.first = async () => ({ team_code: '606', record_id: 'rec1', date: '2026-12-14', version: 1, payload_json: JSON.stringify(payload) }); return s; }
-      if (sql.includes('SELECT * FROM submissions')) return stmt('sub');
+      if (sql.includes('SELECT * FROM submissions')) { const s = stmt('sub'); s.first = async () => subRow; return s; }
       if (sql.includes('INSERT INTO area_corrections')) { inserts++; return stmt('insCorr'); }
       if (sql.includes('INSERT INTO submissions')) { inserts++; return stmt('insSub'); }
       return stmt('other');
@@ -52,5 +52,13 @@ try {
   await call(changes.concat([changes[0]]).concat(Array.from({ length: 4324 }, (_, i) => ({ index: i, partId: 'x', fromAreaId: '', toAreaId: 'PR-12-M2' }))));
   ok('more than 5000 changes rejected with clear error', false, 'no throw');
 } catch (e) { ok('more than 5000 changes rejected with clear error', e.code === 'TOO_MANY_CHANGES' && /5000/.test(e.message), { code: e.code, message: e.message }); }
+try {
+  const legacy = await call(changes, { team_code: '606', record_id: 'rec1', status: 'approved', version: 0, base_version: 0 });
+  ok('legacy approved submission version=0 does not block correction when formal version=1', legacy && legacy.ok === true && legacy.version === 2, legacy);
+} catch (e) { ok('legacy approved submission version=0 does not block correction when formal version=1', false, { code: e.code, message: e.message }); }
+try {
+  await call(changes, { team_code: '606', record_id: 'rec1', status: 'pending', version: 1, base_version: 0 });
+  ok('pending submission still blocks correction', false, 'no throw');
+} catch (e) { ok('pending submission still blocks correction', e.code === 'PENDING_CHANGE', { code: e.code, message: e.message }); }
 console.log('PASS', passed, 'FAIL', failed);
 process.exit(failed ? 1 : 0);

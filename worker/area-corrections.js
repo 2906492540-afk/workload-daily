@@ -73,7 +73,9 @@ export async function submitCorrection(env, team, body, actor, detectConflicts, 
   const formal = await env.DB.prepare('SELECT * FROM formal_records WHERE team_code = ? AND record_id = ?').bind(team.team_code, recordId).first();
   const sub = await env.DB.prepare('SELECT * FROM submissions WHERE team_code = ? AND record_id = ?').bind(team.team_code, recordId).first();
   if (!formal || Number(formal.version) !== base) fail(409, 'STALE_DATA', '正式版已变化，请刷新后重新核对');
-  if (sub && (sub.status !== 'approved' || Number(sub.version) !== base))
+  // 只拦“尚未审结”的提交。老数据的已通过 submission 可能 version=0 而 formal_records.version=1（v1.19 前遗留），
+  // 正式版本是否一致已在上方用 formal.version 校验，不能再拿旧 submission.version 当阻塞条件。
+  if (sub && sub.status !== 'approved')
     fail(409, 'PENDING_CHANGE', '已有待处理修改，请先处理原有修改');
   const original = parse(formal.payload_json, null), areas = await projectAreas(env, team);
   let revised;
@@ -87,7 +89,7 @@ export async function submitCorrection(env, team, body, actor, detectConflicts, 
     'INSERT INTO area_corrections (request_id, team_code, record_id, base_version, submission_version, original_json, changes_json, revised_json, status, created_at, created_by, reviewed_at) ' +
     "SELECT ?, f.team_code, f.record_id, f.version, ?, f.payload_json, ?, ?, 'pending', ?, ?, '' FROM formal_records f " +
     'LEFT JOIN submissions s ON s.team_code = f.team_code AND s.record_id = f.record_id ' +
-    "WHERE f.team_code = ? AND f.record_id = ? AND f.version = ? AND (s.record_id IS NULL OR (s.status = 'approved' AND s.version = f.version))"
+    "WHERE f.team_code = ? AND f.record_id = ? AND f.version = ? AND (s.record_id IS NULL OR s.status = 'approved')"
   ).bind(requestId, version, changesJson, revisedJson, now, text(actor), team.team_code, recordId, base);
   const saveSubmission = env.DB.prepare(
     'INSERT INTO submissions (team_code, record_id, date, payload_json, client_updated_at, uploaded_at, device_id, status, reviewed_at, review_note, version, base_version, conflicts_json) ' +
@@ -98,7 +100,7 @@ export async function submitCorrection(env, team, body, actor, detectConflicts, 
     'client_updated_at = excluded.client_updated_at, uploaded_at = excluded.uploaded_at, device_id = excluded.device_id, ' +
     'status = excluded.status, reviewed_at = excluded.reviewed_at, review_note = excluded.review_note, ' +
     'version = excluded.version, base_version = excluded.base_version, conflicts_json = excluded.conflicts_json ' +
-    "WHERE submissions.status = 'approved' AND submissions.version = excluded.base_version"
+    "WHERE submissions.status = 'approved'"
   ).bind(now, conflicts, requestId);
   let result;
   try { result = await env.DB.batch([insertLog, saveSubmission]); }
