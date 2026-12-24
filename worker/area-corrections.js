@@ -59,8 +59,10 @@ export async function submitCorrection(env, team, body, actor, detectConflicts, 
   const requestId = text(body.requestId), recordId = text(body.recordId), base = Number(body.baseVersion);
   const changes = Array.isArray(body.changes) ? body.changes : [];
   if (!requestId || requestId.length > 120 || !recordId || recordId.length > 120 ||
-      !Number.isSafeInteger(base) || base < 1 || !changes.length || changes.length > 500)
+      !Number.isSafeInteger(base) || base < 1 || !changes.length)
     fail(400, 'BAD_CORRECTION', '修正信息不完整');
+  if (changes.length > 5000)
+    fail(400, 'TOO_MANY_CHANGES', '一次最多提交 5000 项修正，请分批提交');
   const changesJson = JSON.stringify(changes);
   const prior = await env.DB.prepare('SELECT * FROM area_corrections WHERE request_id = ?').bind(requestId).first();
   if (prior) {

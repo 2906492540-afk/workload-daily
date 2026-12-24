@@ -103,7 +103,7 @@
       body: message + '\n\n正式版在审核通过前保持不变。',
       onOk: () => deps.api('/api/org/area-corrections', { method: 'POST', body }) });
     if (res && res.ok) {
-      requestIds.delete(key); deps.toast('修正稿已进入待审核'); deps.changed(); await load();
+      requestIds.delete(key); deps.toast('修正稿已进入待审核，请到「审核」里通过后生效'); deps.changed(); await load();
       if ($('#auditHistory').open) await history();
     }
   }
