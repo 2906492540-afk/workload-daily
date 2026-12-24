@@ -8,7 +8,7 @@
 #   scripts/rollback.sh re-release    撤销回退提交，重新上线到 v1.25.0
 #
 # 需要：本地已克隆本仓库、有 origin 推送权限（通常用已登录 GitHub 的凭据）。
-# 可用环境变量覆盖：REMOTE（默认 origin）、BRANCH（默认 main）、ROLLBACK_TAG（默认 v1.2.0）、RELEASE_TAG（默认 v1.28.0）。
+# 可用环境变量覆盖：REMOTE（默认 origin）、BRANCH（默认 main）、ROLLBACK_TAG（默认 v1.2.0）、RELEASE_TAG（默认 v1.28.1）。
 # 说明见仓库根目录 ROLLBACK.md。
 
 set -euo pipefail
@@ -16,7 +16,7 @@ set -euo pipefail
 REMOTE="${REMOTE:-origin}"
 BRANCH="${BRANCH:-main}"
 ROLLBACK_TAG="${ROLLBACK_TAG:-v1.2.0}"
-RELEASE_TAG="${RELEASE_TAG:-v1.28.0}"
+RELEASE_TAG="${RELEASE_TAG:-v1.28.1}"
 
 usage() {
   sed -n '4,13p' "$0"

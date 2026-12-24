@@ -61,18 +61,33 @@
     const count = records.filter(r => (!team || r.teamCode === team) && (!from || r.date >= from) && (!to || r.date <= to)).length;
     $('#auditCount').textContent = '筛选范围内正式日报 ' + count + ' 份 · 需查看 ' + visible.length + ' 份';
     const list = $('#auditList');
-    list.innerHTML = visible.length ? visible.map((f, n) => {
+    const bulkCount = visible.reduce((sum, f) => sum + f.issues.filter(i => i.toAreaId && i.reason === '项目内模型编号唯一').length, 0);
+    list.innerHTML = visible.length ? ('<div class="audit-bulk">' +
+        (bulkCount ? '<button type="button" class="btn mini" id="auditBulkSelect">全选可确认项（编号唯一 ' + bulkCount + ' 项）</button>' +
+          '<button type="button" class="btn mini" id="auditBulkClear">清除勾选</button>' : '') +
+        '<span class="hint">带「项目内模型编号唯一」的项可以直接全选；标「多个工段均可能匹配」的项需人工核实。</span></div>') +
+      visible.map((f, n) => {
       const r = f.record, actionable = f.issues.filter(i => i.toAreaId);
       const busy = r.submissionStatus === 'pending' || r.submissionStatus === 'rejected';
+      const quick = actionable.filter(i => i.reason === '项目内模型编号唯一').length;
       return '<article class="org-rec"><b>' + e(r.date + ' · ' + r.teamName + ' · ' + r.projectCode) + '</b>' +
         '<p class="hint">正式版 v' + e(r.version) + (busy ? ' · 已有待处理修改' : '') + '</p>' +
         f.issues.map(i => '<div class="audit-issue">' + (i.toAreaId ?
-          '<label><input type="checkbox" data-audit-index="' + i.index + '" ' + (busy ? 'disabled' : '') + '> ' : '<span>') +
+          '<label><input type="checkbox" data-audit-index="' + i.index + '" data-audit-unique="' + (i.reason === '项目内模型编号唯一' ? '1' : '0') + '" ' + (busy ? 'disabled' : '') + '> ' : '<span>') +
           e(V.issueText(i, weight)) + (i.toAreaId ? '</label>' : '</span>') + '</div>').join('') +
+        '<div class="audit-actions">' +
+        (quick ? '<button type="button" class="btn mini" data-audit-selectall="' + n + '" ' + (busy ? 'disabled' : '') + '>全选可确认项（' + quick + '）</button>' : '') +
         (actionable.length ? '<button type="button" class="btn mini primary" data-audit-submit="' + n + '" ' + (busy ? 'disabled' : '') + '>提交勾选的修正</button>' : '') +
-        '</article>';
+        '</div></article>';
     }).join('') : '<div class="org-empty">没有符合条件的异常或重复编号。</div>';
     list.querySelectorAll('[data-audit-submit]').forEach(btn => btn.onclick = () => submit(visible[Number(btn.dataset.auditSubmit)], btn));
+    list.querySelectorAll('[data-audit-selectall]').forEach(btn => btn.onclick = () => {
+      const art = btn.closest('article');
+      art.querySelectorAll('[data-audit-index][data-audit-unique="1"]').forEach(c => { c.checked = true; });
+    });
+    const bulkSelect = $('#auditBulkSelect'), bulkClear = $('#auditBulkClear');
+    if (bulkSelect) bulkSelect.onclick = () => list.querySelectorAll('[data-audit-index][data-audit-unique="1"]').forEach(c => { c.checked = true; });
+    if (bulkClear) bulkClear.onclick = () => list.querySelectorAll('[data-audit-index]').forEach(c => { c.checked = false; });
   }
   async function submit(f, btn) {
     const checks = [...btn.closest('article').querySelectorAll('[data-audit-index]:checked')];
