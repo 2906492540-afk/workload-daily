@@ -5,7 +5,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const DEFAULT_SERVER = 'https://workload-cloud.workload606.workers.dev';
 const ORG_SESSION_KEY = 'workload-org-session-v1';
 const ORG_URL_KEY = 'workload-org-url-v1';
-const ADMIN_VERSION = 'v1.28.4';
+const ADMIN_VERSION = 'v1.28.5';
 window.__ADMIN_VERSION = ADMIN_VERSION;
 
 const state = {

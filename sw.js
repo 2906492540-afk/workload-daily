@@ -1,4 +1,4 @@
-const VERSION = 'v1.28.4';
+const VERSION = 'v1.28.5';
 const CACHE = 'workload-' + VERSION;
 
 const ASSETS = [
@@ -68,7 +68,7 @@ self.addEventListener('fetch', event => {
   // v1.19.0: API 请求（审核状态/日报列表等）永远走网络，绝不能被 SW 缓存成旧状态
   if (url.pathname.indexOf('/api/') !== -1) return;
 
-  // v1.28.4: 静态资源改回 stale-while-revalidate —— 有缓存立即返回（打开秒开），
+  // v1.28.5: 静态资源改回 stale-while-revalidate —— 有缓存立即返回（打开秒开），
   // 后台静默拉最新写回缓存；无缓存才等网络。版本检查/模型/api 已在上面排除，永远走网络。
   const cacheKey = url.origin + url.pathname;
   const cacheP = caches.open(CACHE);

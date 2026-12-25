@@ -16,7 +16,7 @@ set -euo pipefail
 REMOTE="${REMOTE:-origin}"
 BRANCH="${BRANCH:-main}"
 ROLLBACK_TAG="${ROLLBACK_TAG:-v1.2.0}"
-RELEASE_TAG="${RELEASE_TAG:-v1.28.4}"
+RELEASE_TAG="${RELEASE_TAG:-v1.28.5}"
 
 usage() {
   sed -n '4,13p' "$0"

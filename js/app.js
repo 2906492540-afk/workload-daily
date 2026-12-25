@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.28.4';
+const APP_VERSION = 'v1.28.5';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
@@ -733,6 +733,137 @@ function inferAreaFromFull(full) {
   return '';
 }
 
+
+/* ================= 3D 零件累计（与项目部管理端同一口径） ================= */
+// v1.28.5：日报/工程量页的「累计吨位」原先按旧图纸 BOM 编号（works codes）估算，
+// 3D 选件后同一批构件在管理端按模型零件计重，导致日报显示 90% 而管理端已 100%。
+// 这里缓存各工段 parts.json 的精简清单（id/kind/weight/mark/qty），按正式版记录+当前填报的零件去重计重。
+const PARTS_SUM_KEY = 'workload-parts-summary-v1';
+const PARTS_SUM_TTL = 12 * 3600 * 1000;
+let partsSummaryWarming = false;
+
+function partsSummaryAll() {
+  try {
+    const o = JSON.parse(localStorage.getItem(PARTS_SUM_KEY) || '{}');
+    return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
+  } catch (e) { return {}; }
+}
+function savePartsSummaryAll(all) {
+  try { localStorage.setItem(PARTS_SUM_KEY, JSON.stringify(all)); } catch (e) {}
+}
+function partsSummaryForArea(areaId) {
+  const id = String(areaId || '');
+  const e = partsSummaryAll()[id];
+  if (!e || !Array.isArray(e.list) || !e.list.length) return null;
+  if (e.byId && e.parts) return e;
+  const parts = []; const byId = new Map();
+  for (const row of e.list) {
+    if (!Array.isArray(row) || row.length < 4) continue;
+    const p = { id: String(row[0]), kind: String(row[1] || 'part'), weight: Number(row[2]) || 0, mark: String(row[3] || ''), qty: Number(row[4]) || 1 };
+    parts.push(p); byId.set(p.id, p);
+  }
+  if (!parts.length) return null;
+  try {
+    Object.defineProperty(e, 'parts', { value: parts, enumerable: false, configurable: true, writable: true });
+    Object.defineProperty(e, 'byId', { value: byId, enumerable: false, configurable: true, writable: true });
+  } catch (err) { e.parts = parts; e.byId = byId; }
+  return e;
+}
+function cachePartsSummaryFromList(areaId, partsList) {
+  const id = String(areaId || '');
+  if (!id || !Array.isArray(partsList) || !partsList.length) return;
+  const all = partsSummaryAll();
+  all[id] = {
+    fetchedAt: Date.now(),
+    list: partsList.map(p => [String(p.id), String(p.kind || 'part'), Number(p.weight) || 0, String(p.mark || ''), Number(p.qty) || 1])
+  };
+  savePartsSummaryAll(all);
+}
+function cachePartsSummaryFromJson(areaId, partsJson) {
+  if (!partsJson) return;
+  const list = Array.isArray(partsJson) ? partsJson : (Array.isArray(partsJson.parts) ? partsJson.parts : []);
+  cachePartsSummaryFromList(areaId, list);
+}
+async function refreshPartsSummary(areaId) {
+  try {
+    const res = await fetch('./models/' + encodeURIComponent(areaId) + '/parts.json');
+    if (!res.ok) return false;
+    cachePartsSummaryFromJson(areaId, await res.json());
+    return true;
+  } catch (e) { return false; }
+}
+function warmPartsSummaries(force) {
+  if (partsSummaryWarming) return;
+  let areas = [];
+  try { areas = projectAreaList(currentProjectKey()).slice(); } catch (e) {}
+  if (!areas.length) areas = (db.areas || []).map(a => String(a.id)).filter(Boolean);
+  const all = partsSummaryAll(); const now = Date.now();
+  const todo = areas.filter(id => force || !all[id] || !Array.isArray(all[id].list) || !all[id].list.length || (now - (Number(all[id].fetchedAt) || 0)) > PARTS_SUM_TTL);
+  if (!todo.length) return;
+  partsSummaryWarming = true;
+  (async () => { for (const id of todo) { await refreshPartsSummary(id); } })()
+    .catch(() => {}).finally(() => { partsSummaryWarming = false; });
+}
+function recordPartAreaOf(rec, p) {
+  if (typeof window.resolvePartArea === 'function') {
+    try { return window.resolvePartArea(p, window.recordPartAreas ? window.recordPartAreas(rec) : []); } catch (e) {}
+  }
+  return String((p && p.areaId) || '');
+}
+function installedPartIdsForArea(areaId, cat, records) {
+  const explicit = new Set(); const oldCounts = new Map();
+  for (const rec of records || []) {
+    const pl = rec || {};
+    const parts = Array.isArray(pl.parts) ? pl.parts : [];
+    for (const p of parts) {
+      if (!p || !p.id) continue;
+      if (recordPartAreaOf(pl, p) !== areaId) continue;
+      if (cat.byId.has(String(p.id))) explicit.add(String(p.id));
+    }
+    for (const w of (Array.isArray(pl.works) ? pl.works : [])) {
+      if (String((w && w.areaId) || '') !== areaId) continue;
+      for (const c of ((w && Array.isArray(w.codes)) ? w.codes : [])) oldCounts.set(String(c), (oldCounts.get(String(c)) || 0) + 1);
+    }
+  }
+  // 与项目部管理端 loadCumulative 一致：显式零件先抵消同编号 works，剩余 works 按编号匹配模型件
+  const covered = new Map();
+  for (const id of explicit) {
+    const p = cat.byId.get(id);
+    if (p && p.kind !== 'bolt' && p.mark) covered.set(String(p.mark), (covered.get(String(p.mark)) || 0) + 1);
+  }
+  for (const [mk, n] of covered) {
+    const left = (oldCounts.get(mk) || 0) - n;
+    if (left > 0) oldCounts.set(mk, left); else oldCounts.delete(mk);
+  }
+  for (const p of cat.parts) {
+    if (!p || p.kind === 'bolt' || !p.mark) continue;
+    const mk = String(p.mark);
+    const left = oldCounts.get(mk) || 0;
+    if (left > 0 && !explicit.has(String(p.id))) { explicit.add(String(p.id)); oldCounts.set(mk, left - 1); }
+  }
+  return explicit;
+}
+function partsAreaStats(area, rec) {
+  const cat = partsSummaryForArea(area.id);
+  if (!cat) return null;
+  const baseRecs = cloudSourceRecords(rec && rec.id);
+  const curRec = rec || {};
+  const baseIds = installedPartIdsForArea(area.id, cat, baseRecs);
+  const cumIds = installedPartIdsForArea(area.id, cat, baseRecs.concat([curRec]));
+  let planKg = 0, baseKg = 0, cumKg = 0;
+  for (const p of cat.parts) {
+    if (p.kind === 'bolt') continue;
+    planKg += p.weight;
+    if (baseIds.has(p.id)) baseKg += p.weight;
+    if (cumIds.has(p.id)) cumKg += p.weight;
+  }
+  if (cumKg < baseKg) cumKg = baseKg;
+  return {
+    todayKg: Math.max(0, cumKg - baseKg), cumKg, planKg,
+    installedCount: cumIds.size, totalParts: cat.parts.length
+  };
+}
+
 /* ================= 累计进度 ================= */
 
 function computeInstalledMap(excludeRecordId) {
@@ -1222,16 +1353,25 @@ function areaStatsLines(rec) {
   const lines = [];
   for (const area of db.areas) {
     const extra = extraByArea.get(area.id) || [];
+    const statusVal = rec.areaStatus && rec.areaStatus[area.id] ? rec.areaStatus[area.id] : '';
+    const st = AREA_STATUS_OPTIONS.find(o => o.value === statusVal);
+    const hasOverride = area.planTons != null && area.planTons !== '' && Number.isFinite(Number(area.planTons));
+    const ps = partsAreaStats(area, rec);
+    if (ps && ps.planKg > 0) {
+      const todayKg = ps.todayKg;
+      const cumTon = ps.cumKg / 1000;
+      const planTon = hasOverride ? Number(area.planTons) : ps.planKg / 1000;
+      if (todayKg <= 0 && cumTon <= 0 && !statusVal) continue;
+      lines.push(`${shortAreaName(area.name)}：今日 ${fmtTon(todayKg / 1000)}t，累计 ${fmtTon(cumTon)}/${fmtTon(planTon)}t（${pctText(cumTon, planTon)}%${st ? '，' + st.label : ''}）`);
+      continue;
+    }
     const baseP = progressForArea(area, base, []);
     const cumP = progressForArea(area, base, extra);
     const todayKg = Math.max(0, cumP.doneWeight - baseP.doneWeight);
-    const statusVal = rec.areaStatus && rec.areaStatus[area.id] ? rec.areaStatus[area.id] : '';
     if (todayKg <= 0 && cumP.doneWeight <= 0 && !statusVal) continue;
     const cumTon = cumP.doneWeight / 1000;
     const autoPlan = areaTotals(area).weight / 1000;
-    const hasOverride = area.planTons != null && area.planTons !== '' && Number.isFinite(Number(area.planTons));
     const planTon = hasOverride ? Number(area.planTons) : autoPlan;
-    const st = AREA_STATUS_OPTIONS.find(o => o.value === statusVal);
     lines.push(`${shortAreaName(area.name)}：今日 ${fmtTon(todayKg / 1000)}t，累计 ${fmtTon(cumTon)}/${fmtTon(planTon)}t（${pctText(cumTon, planTon)}%${st ? '，' + st.label : ''}）`);
   }
   return lines;
@@ -1920,15 +2060,24 @@ function renderTonnage() {
     if (!extraByArea.has(w.areaId)) extraByArea.set(w.areaId, []);
     extraByArea.get(w.areaId).push(...(w.codes || []));
   }
+  const curRec = { id: state.editingId, date: f.date, team: f.team, parts: f.parts || [], works: f.works || [] };
   el.innerHTML = db.areas.map(area => {
     const extra = extraByArea.get(area.id) || [];
-    const baseP = progressForArea(area, base, []);
-    const cumP = progressForArea(area, base, extra);
-    const todayKg = Math.max(0, cumP.doneWeight - baseP.doneWeight);
-    const cumTon = cumP.doneWeight / 1000;
-    const autoPlan = areaTotals(area).weight / 1000;
     const hasOverride = area.planTons != null && area.planTons !== '' && Number.isFinite(Number(area.planTons));
-    const planTon = hasOverride ? Number(area.planTons) : autoPlan;
+    const autoPlan = areaTotals(area).weight / 1000;
+    let todayKg, cumTon, planTon;
+    const ps = partsAreaStats(area, curRec);
+    if (ps && ps.planKg > 0) {
+      todayKg = ps.todayKg;
+      cumTon = ps.cumKg / 1000;
+      planTon = hasOverride ? Number(area.planTons) : ps.planKg / 1000;
+    } else {
+      const baseP = progressForArea(area, base, []);
+      const cumP = progressForArea(area, base, extra);
+      todayKg = Math.max(0, cumP.doneWeight - baseP.doneWeight);
+      cumTon = cumP.doneWeight / 1000;
+      planTon = hasOverride ? Number(area.planTons) : autoPlan;
+    }
     const statusVal = f.areaStatus[area.id] || '';
     const statusOpts = ['<option value="">状态</option>'].concat(
       AREA_STATUS_OPTIONS.map(o => `<option value="${o.value}" ${statusVal === o.value ? 'selected' : ''}>${o.label}</option>`)
@@ -3993,7 +4142,7 @@ function registerSW() {
   else window.addEventListener('load', register);
 }
 
-/* ================= v1.28.4: 3D 组件按需加载（启动时不再下载/解析 600KB three.js） ================= */
+/* ================= v1.28.5: 3D 组件按需加载（启动时不再下载/解析 600KB three.js） ================= */
 let threeLoaderPromise = null;
 function ensureThree() {
   if (window.THREE) return Promise.resolve(window.THREE);
@@ -4917,6 +5066,7 @@ async function readModelPackage(areaId, version, manifest) {
     return res;
   };
   const partsJson = await (await get('parts.json')).json();
+  cachePartsSummaryFromJson(areaId, partsJson);
   const linksJson = await (await get('links.json')).json();
   const glbBuf = await (await get('model.glb')).arrayBuffer();
   return { partsJson, linksJson, glbBuf };
@@ -8954,7 +9104,7 @@ async function cloudRefreshStatuses() {
   if (!cloudConfigured()) return null;
   const previous = cloudReviewMap(), map = { ...previous }, details = cloudDetails();
   const uploaded = cloudUploadedMap(), confirmedAt = new Date().toISOString();
-  // v1.28.4: 只向云端查询本机已上传过或已有审核状态的记录，避免每次启动把全部本地记录都 POST 一遍
+  // v1.28.5: 只向云端查询本机已上传过或已有审核状态的记录，避免每次启动把全部本地记录都 POST 一遍
   const ids = (db.records || []).map(r => r && r.id).filter(id => id && (uploaded[id] || previous[id]));
   if (!ids.length) return { items: [] };
   // Preserve the local copy's last known base before refreshing server status.
@@ -9361,7 +9511,7 @@ async function cloudAutoSync(opts) {
   if (!IS_WORKER && !opts.manual) { updateCloudPill(); return { ok: true, uploaded: 0, total: 0, manualSkipped: true }; }
   if (cloudSyncing) { cloudResyncQueued = true; return { ok: false, queued: true }; }
   if (!navigator.onLine) { updateCloudPill(); return { ok: false, error: '当前离线，日报已存本机，联网后会自动上传' }; }
-  // v1.28.4: 非手动自动同步做节流，避免回前台/联网/保存草稿反复全量拉取
+  // v1.28.5: 非手动自动同步做节流，避免回前台/联网/保存草稿反复全量拉取
   if (!opts.manual && !opts.uploadOnly) {
     const now = Date.now();
     if (cloudLastFullSyncAt && now - cloudLastFullSyncAt < 15000) {
@@ -9597,7 +9747,7 @@ function initCloudUi() {
   updateCloudPill();
   const invited = cloudInitFromUrl();
   if (!invited && cloudConfigured() && navigator.onLine) {
-    // v1.28.4: 等首屏渲染完、浏览器空闲时再后台同步，不拖慢打开速度
+    // v1.28.5: 等首屏渲染完、浏览器空闲时再后台同步，不拖慢打开速度
     const kick = () => {
       updateCloudPill();
       if (IS_WORKER) cloudAutoSync({ silent: true });
@@ -10195,6 +10345,7 @@ function init() {
   initCloudUi();
   registerSW();
   preloadModelIndex();
+  setTimeout(() => warmPartsSummaries(false), 900);
   setTimeout(() => checkAppUpdate({ manual: false }), 1200);
 }
 
