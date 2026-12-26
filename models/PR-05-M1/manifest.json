@@ -1,29 +1,29 @@
 {
  "area": "PR-05-M1",
  "name": "PR-05-M1 钢结构",
- "version": "20261223",
- "generated": "2026-12-23T15:48:20",
- "partsCount": 1503,
+ "version": "20261226",
+ "generated": "2026-12-26T20:03:52",
+ "partsCount": 1505,
  "files": [
   {
    "url": "./parts.json",
-   "size": 643551,
-   "sha256": "8b20f865b61f958bc794c5653c0c132db9a2b65545b73885eb243095050e1186"
+   "size": 644464,
+   "sha256": "6b3ee56cea53d831152d5af1d111de2fed9afe2663c781daef4e5096bd48c88b"
   },
   {
    "url": "./links.json",
    "size": 391256,
-   "sha256": "5000cb018f476df5017c3d8ddbe69d57520316c31ee5874ecb63cae7a55f47cf"
+   "sha256": "d15faf8b06cba131759586e4f11388ef9a5cc90914a110496458b63efd1b644e"
   },
   {
    "url": "./model.glb",
-   "size": 3393584,
-   "sha256": "0a9adb2d5ec08e45d4dce0e221749f7a1ca8bf69a0f8c9b3b383d8a8d5d37373"
+   "size": 3438084,
+   "sha256": "f9097222fab2137bf9c575f768e02456df48663050ba5dc94015adeeb9938791"
   },
   {
    "url": "./bom.json",
-   "size": 37594,
-   "sha256": "7d0d7f93bced5b018130d94383ceae8713441adda2868ac2100f7101598c3af5"
+   "size": 37907,
+   "sha256": "cb844d3f258ce89e5e846b1d28dd1d05d241bbbb16588d49f4261a7ac46f0665"
   }
  ]
 }
