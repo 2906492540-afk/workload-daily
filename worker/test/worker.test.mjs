@@ -103,7 +103,7 @@ async function main() {
   ok('submit bad date 400', r.status === 400 && r.data.code === 'BAD_RECORD');
   r = await call(env, 'POST', '/api/submit', { team: '606', body: { records: [{ id: '', date: '2026-12-20', payload: {} }] } });
   ok('submit bad id 400', r.status === 400);
-  const big = { id: 'big', date: '2026-12-20', blob: 'x'.repeat(210 * 1024) };
+  const big = { id: 'big', date: '2026-12-20', blob: 'x'.repeat(520 * 1024) };
   r = await call(env, 'POST', '/api/submit', { team: '606', body: { records: [{ id: 'big', date: '2026-12-20', payload: big }] } });
   ok('submit too large 413', r.status === 413 && r.data.code === 'RECORD_TOO_LARGE');
   const many = Array.from({ length: 51 }, (_, i) => ({ id: 'm' + i, date: '2026-12-20', payload: { id: 'm' + i } }));

@@ -11,7 +11,10 @@ export class MockD1 {
   prepare(sql) { return new MockStmt(this, sql); }
   async batch(stmts) {
     const out = [];
-    for (const s of stmts) out.push(await s.run());
+    for (const s of stmts) {
+      const r = await s.run();
+      out.push(Object.assign({ success: true, meta: { changes: Number(r && r.changes) || 0 } }, r || {}));
+    }
     return out;
   }
   _renameTeam(oldCode, newCode) {
@@ -76,6 +79,9 @@ class MockStmt {
       }
       rows.sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.record_id).localeCompare(String(b.record_id)));
       return { results: rows.slice(0, 2000) };
+    }
+    if (/^SELECT record_id, submission_version FROM area_corrections WHERE team_code = \?$/i.test(this.sql)) {
+      return { results: [] };
     }
     if (/^SELECT \* FROM projects ORDER BY sort ASC, code ASC$/i.test(this.sql)) {
       const rows = [...this.db.projects.values()].sort((a, b) => (a.sort || 0) - (b.sort || 0) || String(a.code).localeCompare(String(b.code)));

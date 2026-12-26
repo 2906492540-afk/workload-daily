@@ -82,7 +82,7 @@ export async function submitCorrection(env, team, body, actor, detectConflicts, 
   try { revised = rules.applyAreaChanges(original, areas, changes); }
   catch (e) { fail(400, 'BAD_CORRECTION', e.message); }
   const revisedJson = JSON.stringify(revised);
-  if (revisedJson.length > 200 * 1024) fail(413, 'RECORD_TOO_LARGE', '单条日报过大');
+  if (revisedJson.length > 512 * 1024) fail(413, 'RECORD_TOO_LARGE', '单条日报过大');
   const now = new Date().toISOString(), version = base + 1;
   const conflicts = JSON.stringify(detectConflicts(revised, formal.date, recordId, formalRows, base, base));
   const insertLog = env.DB.prepare(

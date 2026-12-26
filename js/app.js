@@ -2,7 +2,7 @@ import { parseDrawingPdf } from './pdf-parse.js';
 
 const STORE_KEY = 'workload-db-v1';
 const DB_VERSION = 4;
-const APP_VERSION = 'v1.28.5';
+const APP_VERSION = 'v1.28.6';
 const APP_ROLE = (document.body && document.body.dataset && document.body.dataset.role === 'admin') ? 'admin' : 'worker';
 const IS_WORKER = APP_ROLE === 'worker';
 const ADMIN_PASS_KEY = 'workload-admin-pass-v1';
@@ -2445,11 +2445,6 @@ function formToRecord() {
 
 function generateFromForm() {
   if (!state.form) return;
-  if (!db.areas.length && projectSupports3d(currentProjectKey())) {
-    toast('还没有图纸清单，请先到「数据」页导入图纸 PDF');
-    showView('data');
-    return;
-  }
   const rec = formToRecord();
   const lt = laborTotals(rec.labor);
   if (!rec.works.length && !rec.tasks.length && !rec.machinery.length && !Object.keys(rec.areaStatus).length && !(rec.parts || []).length && lt.people === 0 && !rec.plan && !normalizeManualIssues(rec.manualIssues).length) {

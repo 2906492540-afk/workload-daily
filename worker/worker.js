@@ -18,8 +18,8 @@ import { formalPage, submitCorrection, correctionHistory, correctionReviewStatem
 //       冲突：同一构件（3D part id）出现在其它已通过日报 = duplicate；基于旧正式版本提交 = stale。
 // 说明：X-Team-Code / X-Admin-Password 的值由前端 encodeURIComponent 编码（可含中文）。
 
-const MAX_BODY = 512 * 1024;
-const MAX_PAYLOAD = 200 * 1024;
+const MAX_BODY = 4 * 1024 * 1024;
+const MAX_PAYLOAD = 512 * 1024;
 const MAX_RECORDS_PER_SUBMIT = 50;
 const PBKDF2_ITER = 60000;
 

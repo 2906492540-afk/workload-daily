@@ -5,7 +5,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const DEFAULT_SERVER = 'https://workload-cloud.workload606.workers.dev';
 const ORG_SESSION_KEY = 'workload-org-session-v1';
 const ORG_URL_KEY = 'workload-org-url-v1';
-const ADMIN_VERSION = 'v1.28.5';
+const ADMIN_VERSION = 'v1.28.6';
 window.__ADMIN_VERSION = ADMIN_VERSION;
 
 const state = {
@@ -361,15 +361,28 @@ async function saveTeam() {
   const editing = state.editingTeam && state.editingTeam !== 'NEW';
   const teamCode = $('#orgTeamCode').value.trim();
   const teamName = $('#orgTeamNameInput').value.trim();
-  const projectCodes = [...document.querySelectorAll('input[name="orgTeamProjectCheck"]:checked')].map(x => x.value);
+  let projectCodes = [...document.querySelectorAll('input[name="orgTeamProjectCheck"]:checked')].map(x => x.value);
   const pw = $('#orgTeamPassword').value;
   if (!teamCode || /\s/.test(teamCode) || teamCode.length < 2) return toast('团队码需 2–40 位且不能含空格');
   if (pw && pw.length < 6) return toast('本队管理口令至少 6 位');
+  // 新建模式下若输入的团队码已存在：保留它原来挂的项目，把这次勾选的项目合并进去，避免误覆盖旧项目
+  let mergedExisting = false;
+  if (!editing) {
+    const existingTeams = [];
+    for (const p of (state.overview?.projects || [])) for (const t of (p.teams || [])) existingTeams.push(t);
+    for (const t of (state.overview?.unassignedTeams || [])) existingTeams.push(t);
+    const old = existingTeams.find(t => String(t.teamCode) === teamCode);
+    if (old) {
+      const oldCodes = Array.isArray(old.projectCodes) && old.projectCodes.length ? old.projectCodes : [old.projectCode].filter(Boolean);
+      projectCodes = [...new Set([...oldCodes, ...projectCodes])];
+      mergedExisting = true;
+    }
+  }
   const body = { action: 'save', teamCode, teamName, projectCodes };
   if (pw) body.adminPassword = pw;
   try {
     await api('/api/org/teams', { method: 'POST', body });
-    toast(editing ? '施工队已保存' : '施工队已创建');
+    toast(editing ? '施工队已保存' : (mergedExisting ? '已加入所选项目（保留原有项目）' : '施工队已创建'));
     closeTeamEditor();
     await refreshOverview(false);
     renderTeamList();
